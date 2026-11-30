@@ -157,6 +157,18 @@ read; the container stays empty (count 0) and the font lookup fails. Open: why
 the title never calls CreateQueue (queue slot/vtable layout) and whether
 0x22372c0 runs before the crash.
 
+CORRECTION (trace breakpoints, boot123): the RPF load actually WORKS. VEH
+breakpoints on the chain log, in order: 0x22372c0 (registration) -> 0xfc21c0
+(parse, rdx points at "appdata0.rpf") -> 0xfc2490 (load) -> 0xfc2540 (ctor) ->
+0x1fb2600 (magic validator, r9=0) -> 0xfc2530 (load-ready predicate, [rcx+0x30]
+= 0xd0156e8f0 NON-ZERO). So the archive loads and the predicate returns
+"ready"; the DirectStorage queue never being created is NOT the wall. The boot
+still dies at the SAME font assert (0x19f4f58, obj_count=0). Real blocker is the
+config: 0x162b780 copies via 0x4dac8f0 which reads *rdx = [0x74550b0] = 0x58a9950
+(the getter's ADDRESS) as the string pointer, so the parser sees the getter's
+code bytes and counts 0 tokens. Fix belongs in the config/lazy-string sector,
+not RPF-loading.
+
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
 CreatePlacedRawShaderResourceViewX 70).
