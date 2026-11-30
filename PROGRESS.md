@@ -101,13 +101,16 @@ The title maps ~187 MB of XMem physical pages (all OK) and creates 4 committed
 resources, then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`.
 
 Root cause (measured at the crash): the title's custom heap has an allocated
-arena (0xd000024d0) but an EMPTY bucket index. The heap object (RVA 0x71c1560)
-has its vtable set and its bucket data initialized inside the arena (each bucket
-0xb8 B, freelist at +0x90 zeroed), but the bucket POINTER array at
-[heap_object + 0x30] is all NULL. The malloc (0x4b940 → large path 0x69d80 →
-0x55aa580) reads [heap_object + 0x30 + size_class*8] = NULL and returns NULL, so
-the init aborts. The constructor (0x221a4f0) + registration (0x1cf0cb0) set up
-the bucket DATA but not the bucket INDEX — the size-class→bucket link is missing.
+arena but an EMPTY bucket index. The heap object (RVA 0x71c1560) has its vtable
+set (0x62fc060) and its arena defined by console PHYSICAL addresses: base
+[+0x20] = 0xd00000010, size/end [+0x1230] = 0x493ffff0 (the console unified-
+memory layout, meaningless on PC). The heap init (0x221a7d0 → 0x1cf0d60)
+allocates the arena (9376 B) + bucket array (0x730 B) via the heap's own malloc
+(0x4fac3c0 → vtable[0] 0x4b940), then initializes each bucket (0x221a1f0). But
+the bucket INDEX at [heap_object + 0x30] (size-class → bucket pointers, 287
+entries) stays all-NULL, so the malloc's bucket walk (0x55aa580/0x55aa530)
+returns NULL and the init aborts. Open question: how the first allocations
+bootstrap before the bucket index is populated.
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
