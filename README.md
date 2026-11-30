@@ -43,7 +43,7 @@ M2 — process boots, finds the dump, and logs - check [UPDATE](PROGRESS.md)
 
 ![progress](https://progress-bar.xyz/15/?title=M2.5%20Layer%20Other%20&width=200&color=000000&progress_color=ff3300&progress_background=2d2d2d&progress_number_color=ffffff)
 
-![progress](https://progress-bar.xyz/5/?title=Full%20Playable%20&width=200&color=000000&progress_color=ff3300&progress_background=2d2d2d&progress_number_color=ffffff)
+![progress](https://progress-bar.xyz/15/?title=Full%20Playable%20&width=200&color=000000&progress_color=ff3300&progress_background=2d2d2d&progress_number_color=ffffff)
 
 ## License
 
