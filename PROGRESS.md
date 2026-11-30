@@ -97,21 +97,28 @@ object is re-implemented as a console struct + function table.
 
 The boot reaches the init self-check: the device, fences, allocators, committed
 resources and command lists (via CreateCommandListX) are all created with hr=0.
-The title then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`.
+The title maps ~187 MB of XMem physical pages (all OK) and creates 4 committed
+resources, then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`.
 
-Root cause (traced): the title's custom malloc (0x3a10, reached via
-0x17f6a30 → 0x17f6ba0 → 0x4f97130 → 0x4d9c170) reads the CRT per-thread data
-(gs:[0x58], patched by redirect_tls) at index 0xd and finds a null allocation-
-function pointer in [thread_data + 0x68]; malloc returns NULL and the init path
-aborts. All D3D12 delegates return hr=0 — this is the title's own CRT
-initialization, not a graphics-layer issue.
+Root cause (measured at the crash, not inferred): the title's custom heap is
+empty. `default_malloc` (0xaad45b0) points at the heap object (RVA 0x71c1560,
+BSS); its vtable IS set (a constructor ran), but `freelist_head = 0` and the
+"initialized" flag at +0x78 = 0 — the constructor that populates the freelist
+did not complete, so the custom malloc (0x3a10 → 0x104070 → vtable[0]) returns
+NULL and the init path aborts.
+
+Second gap: the descriptor methods are still stubs. Right before the assert the
+title calls CreateShaderResourceView (slot 18), CreateUnorderedAccessView (19),
+CreateRenderTargetView (20) and CreatePlacedRawShaderResourceViewX (70) — all
+no-ops, so nothing is written into the shadow descriptor heap.
 
 ## Next steps
 
-1. Fix the title CRT init: trace 0x55db994 (the malloc init) and verify
-   redirect_tls patches the 0x3a22/0x3a79 gs:[0x58] loads correctly, so
-   [gs:[0x58] + 0x68] points at a valid allocator.
-2. Implement the Create*View methods (SRV/UAV/RTV/DSV, incl. raw/placed
-   variants) into the shadowed descriptor region.
+1. Implement the Create*View methods (slots 18/19/20/70/71): write the console
+   descriptor into the shadow descriptor heap (32 B stride) so the title's
+   descriptor setup completes.
+2. Find why the heap freelist is not populated: the constructor that builds it
+   (via the memory-init TLS callback 0x55dd4f4 reason==2) runs, but the heap
+   object stays empty — trace the heap-init path.
 3. Make the title's descriptor accounting line up so its 2 MiB budget holds.
 4. Proceed through root-signature binding and the frame loop.
