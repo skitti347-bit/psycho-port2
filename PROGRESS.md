@@ -35,6 +35,10 @@ The project runs a console title natively by:
 - TLS thunks and IAT slot patching.
 - Redirect the title's data drive (`G:`) to the local game directory
   (CreateFileW / FindFirstFileW / GetFileAttributesW).
+- TLS callbacks run with DLL_PROCESS_ATTACH (main thread) and
+  DLL_THREAD_ATTACH on the title's own entry thread — the CRT's per-thread
+  data (gs:[0x58]) must be set on the thread that runs the entry, or the
+  title's custom malloc reads a null allocation-function pointer.
 
 ### M1 — Memory model
 
@@ -93,19 +97,21 @@ object is re-implemented as a console struct + function table.
 
 The boot reaches the init self-check: the device, fences, allocators, committed
 resources and command lists (via CreateCommandListX) are all created with hr=0.
-The title then walks its descriptor-heap setup (heap_get_cpu_handle + shadowed
-region) and calls CreatePlacedRawShaderResourceViewX (slot 70, still a stub).
-It then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`
-(0x80070057); the faulting register signature (rdi=0x100000014,
-r9=0x100000) points at a console-specific view/resource path that is not yet
-translated.
+The title then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`.
+
+Root cause (traced): the title's custom malloc (0x3a10, reached via
+0x17f6a30 → 0x17f6ba0 → 0x4f97130 → 0x4d9c170) reads the CRT per-thread data
+(gs:[0x58], patched by redirect_tls) at index 0xd and finds a null allocation-
+function pointer in [thread_data + 0x68]; malloc returns NULL and the init path
+aborts. All D3D12 delegates return hr=0 — this is the title's own CRT
+initialization, not a graphics-layer issue.
 
 ## Next steps
 
-1. Identify the exact call returning `E_INVALIDARG` (breakpoint on the title's
-   `mov ecx,eax; mov esi,eax` wrapper sites) and translate it.
-2. Implement the Create*View methods (SRV/UAV/RTV/DSV, incl. the raw/placed
-   variants) to write the console descriptor format into the shadowed
-   descriptor region.
+1. Fix the title CRT init: trace 0x55db994 (the malloc init) and verify
+   redirect_tls patches the 0x3a22/0x3a79 gs:[0x58] loads correctly, so
+   [gs:[0x58] + 0x68] points at a valid allocator.
+2. Implement the Create*View methods (SRV/UAV/RTV/DSV, incl. raw/placed
+   variants) into the shadowed descriptor region.
 3. Make the title's descriptor accounting line up so its 2 MiB budget holds.
 4. Proceed through root-signature binding and the frame loop.
