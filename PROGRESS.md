@@ -178,6 +178,16 @@ hash table is actually populated (asset registration) or empty, which decides
 between "patch 0x74550b0 to the resolved string" vs "the asset registration
 never ran".
 
+Answer (boot125 fatal dump): asset_state [0xaab7e28] = 0xd0023ddd0 (non-null, so
+the asset registration DID run) but hash_base [0xabbe030] = 0 and hash_mult
+[0xabbe024] = 0 — the asset hash table was never allocated/populated. So the
+getter's hash lookup (0x4eaa5a0) always returns null -> config resolves to
+nothing -> 0x162b780 counts 0 -> font assert. The empty hash table ties back to
+the earlier finding: the .rpf content (the encrypted entry table) is never READ
+because the DirectStorage queue is never created (CreateQueue never called), so
+the asset registration has no entries to register. Fix = get the .rpf content
+read (DirectStorage queue / enqueue) so the asset table gets built.
+
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
 CreatePlacedRawShaderResourceViewX 70).
