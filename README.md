@@ -16,7 +16,7 @@ Their memory management is scattered across three uncoordinated managers that
 each decide on their own when to free. On modest hardware this exhausts RAM
 and crashes.
 
-## The idea
+## The Project
 
 Start from the official console SDK specification (headers and docs), not
 from a dirty fork, and make the resource manager the core of the design — not a
