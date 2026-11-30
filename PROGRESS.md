@@ -169,6 +169,15 @@ config: 0x162b780 copies via 0x4dac8f0 which reads *rdx = [0x74550b0] = 0x58a995
 code bytes and counts 0 tokens. Fix belongs in the config/lazy-string sector,
 not RPF-loading.
 
+Config/lazy-string chain (boot124 fatal dump): [0x684b990] (the getter's cache)
+= 0xd0158db00 -> [+8] 0xd0158ce80 -> [+8] 0xd0149ad00 -> [+8] NULL. So the
+[obj+8] chain is NOT the string; the resolved string comes from the object's
+resolve lambda (0xfe99d0, at [obj+0x40]) which reads the asset id [obj+0x9c] and
+does a hash lookup (0x4eaa5a0) -> [entry+0x1f08]. Next: confirm whether that
+hash table is actually populated (asset registration) or empty, which decides
+between "patch 0x74550b0 to the resolved string" vs "the asset registration
+never ran".
+
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
 CreatePlacedRawShaderResourceViewX 70).
