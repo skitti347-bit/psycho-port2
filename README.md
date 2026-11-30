@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" width="50%" alt="Logo di psycho-port2" />
+  <img src="logo.png" width="50%" alt="Logo di psycho-port2" />
 </p>
 
 # psycho-port2
