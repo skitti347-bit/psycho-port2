@@ -75,20 +75,37 @@ object is re-implemented as a console struct + function table.
   implemented as no-ops for boot.
 - GetDescriptorHandleIncrementSize returns the console strides
   (CBV/SRV/UAV 32 B, sampler 16 B, RTV 112 B, DSV 128 B).
+- Console `*X` resource/command methods implemented and mapped to the correct
+  slots (verified against the title's own call sites via disassembly):
+  - slot 70 = CreatePlacedRawShaderResourceViewX (still stub),
+    73 = CreateCommandListX (console list desc -> PC CreateCommandList,
+    IID translation, allocator unwrap),
+    76 = CreateCommittedResourceX (D3D12XBOX_RESOURCE_DESC -> PC
+    D3D12_RESOURCE_DESC, drops the trailing DCC options field, masks flags,
+    drops the console-only heap flag 0x2 = ALLOW_INDIRECT_BUFFERS).
+  - The X-method slots were initially off by 3 (ObjectFunction is 7 methods,
+    not 3); corrected after the title's `call [dev+0x248]` reached the wrong
+    delegate.
+- XMemFree now refuses to release pointers it never handed out (heap-corruption
+  guard). Descriptor-heap shadow uses commit-first, then placeholder fallback.
 
 ## Current status
 
-The boot reaches the D3D12 descriptor/resource-creation phase. The device,
-queues, allocators, command lists, and descriptor heaps are created. The title
-is calling CreateShaderResourceView / CreateRenderTargetView /
-CreateUnorderedAccessView / CreatePlacedRawShaderResourceViewX (still stubs)
-and asserting that its descriptor-heap usage stays within its 2 MiB budget.
+The boot reaches the init self-check: the device, fences, allocators, committed
+resources and command lists (via CreateCommandListX) are all created with hr=0.
+The title then walks its descriptor-heap setup (heap_get_cpu_handle + shadowed
+region) and calls CreatePlacedRawShaderResourceViewX (slot 70, still a stub).
+It then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`
+(0x80070057); the faulting register signature (rdi=0x100000014,
+r9=0x100000) points at a console-specific view/resource path that is not yet
+translated.
 
 ## Next steps
 
-1. Implement the Create*View methods to write the console descriptor format
-   (hardware-native words: SRV/UAV 32 B, RTV 112 B, DSV 128 B) into the
-   shadowed descriptor region.
-2. Make the title's descriptor accounting line up so its 2 MiB budget holds.
-3. Proceed through resource creation, root-signature binding, and the frame
-   loop.
+1. Identify the exact call returning `E_INVALIDARG` (breakpoint on the title's
+   `mov ecx,eax; mov esi,eax` wrapper sites) and translate it.
+2. Implement the Create*View methods (SRV/UAV/RTV/DSV, incl. the raw/placed
+   variants) to write the console descriptor format into the shadowed
+   descriptor region.
+3. Make the title's descriptor accounting line up so its 2 MiB budget holds.
+4. Proceed through root-signature binding and the frame loop.
