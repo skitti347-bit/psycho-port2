@@ -35,6 +35,8 @@ it is rejected in review.
 
 M2 — process boots, finds the dump, and logs - check [UPDATE](PROGRESS.md)
 
+![progress](https://md-badge.ad2ien.dev/value/75)
+
 ## License
 
 GPL-3.0-or-later
