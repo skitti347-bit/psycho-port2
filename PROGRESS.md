@@ -100,25 +100,25 @@ resources and command lists (via CreateCommandListX) are all created with hr=0.
 The title maps ~187 MB of XMem physical pages (all OK) and creates 4 committed
 resources, then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`.
 
-Root cause (measured at the crash, not inferred): the title's custom heap is
-empty. `default_malloc` (0xaad45b0) points at the heap object (RVA 0x71c1560,
-BSS); its vtable IS set (a constructor ran), but `freelist_head = 0` and the
-"initialized" flag at +0x78 = 0 — the constructor that populates the freelist
-did not complete, so the custom malloc (0x3a10 → 0x104070 → vtable[0]) returns
-NULL and the init path aborts.
+Root cause (measured at the crash): the title's custom heap has an allocated
+arena (0xd000024d0) but an EMPTY bucket index. The heap object (RVA 0x71c1560)
+has its vtable set and its bucket data initialized inside the arena (each bucket
+0xb8 B, freelist at +0x90 zeroed), but the bucket POINTER array at
+[heap_object + 0x30] is all NULL. The malloc (0x4b940 → large path 0x69d80 →
+0x55aa580) reads [heap_object + 0x30 + size_class*8] = NULL and returns NULL, so
+the init aborts. The constructor (0x221a4f0) + registration (0x1cf0cb0) set up
+the bucket DATA but not the bucket INDEX — the size-class→bucket link is missing.
 
-Second gap: the descriptor methods are still stubs. Right before the assert the
-title calls CreateShaderResourceView (slot 18), CreateUnorderedAccessView (19),
-CreateRenderTargetView (20) and CreatePlacedRawShaderResourceViewX (70) — all
-no-ops, so nothing is written into the shadow descriptor heap.
+Second gap: the descriptor methods are still stubs (CreateShaderResourceView
+slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
+CreatePlacedRawShaderResourceViewX 70).
 
 ## Next steps
 
-1. Implement the Create*View methods (slots 18/19/20/70/71): write the console
-   descriptor into the shadow descriptor heap (32 B stride) so the title's
-   descriptor setup completes.
-2. Find why the heap freelist is not populated: the constructor that builds it
-   (via the memory-init TLS callback 0x55dd4f4 reason==2) runs, but the heap
-   object stays empty — trace the heap-init path.
+1. Find what populates the heap's bucket-pointer array at [heap_object + 0x30]
+   (the size-class→bucket link) — likely a separate init step or the vtable
+   methods 0xe0/0xf8 — and fix why it doesn't run.
+2. Implement the Create*View methods (slots 18/19/20/70/71): write the console
+   descriptor into the shadow descriptor heap.
 3. Make the title's descriptor accounting line up so its 2 MiB budget holds.
 4. Proceed through root-signature binding and the frame loop.
