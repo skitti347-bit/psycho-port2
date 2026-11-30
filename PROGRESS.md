@@ -117,9 +117,12 @@ never REGISTERED into the singleton (the RPF parse/register step is the blocker,
 not the heap and not the file opens). DirectStorage reads are stubs but the
 queue is not created yet, so they are not the cause. Traced further: the
 singleton's entry count is written by the register/parse fn 0x162b780 (called
-from 0x43a478b / 0x43a47eb just before the font init), which parses a package
-list whose POINTER lives at [0x74550b0] — that slot is BSS and stays NULL at
-runtime (never populated), so the parse seeds nothing and the count remains 0.
+from 0x43a478b / 0x43a47eb just before the font init), which resets [0xc04]=0
+then parses a config table at [0x74550b0]. Runtime read (boot117): that slot IS
+populated — 0x58a9950 (a function pointer, set by the initializer 0x22488b0) —
+so the config is present, yet the count stays 0. The missing piece is the step
+that SETS the count to a non-zero value (the real registry/package registration),
+not the config init and not the heap.
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
