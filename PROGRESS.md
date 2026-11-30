@@ -144,6 +144,19 @@ the getter resolves to nothing AND 0x162b780 reads the getter's address as a
 string. Fix belongs to the RPF-loading sector (populate the asset table), not
 this one.
 
+RPF-loading sector (traced): the .rpf files are VALID — magic "9FPR" 0x52504639
+(bytes 39 46 50 52) + a 0x40-byte header, then an encrypted table. The RPF parse
+is 0xfc21c0 (magic check + 0x60-byte object) + 0xfc2240 (parse body; copies the
+RPF path via the shared strncpy 0x4dac8f0 then 0x79e350). The registration is
+0x22372c0 (takes the path global [0x74539f6]="appdata0.rpf", calls 0xfc21c0, then
+the object's load method, then appends to a container). Boot121 (info log) shows:
+SetStagingBufferSize(32MB) + OpenFile OK ×12 (G: redirect works) but NO
+CreateQueue (factory slot 10 is never called) and no CreateFileW/ReadFile on the
+.rpf content — so the queue is never created and the archive contents are never
+read; the container stays empty (count 0) and the font lookup fails. Open: why
+the title never calls CreateQueue (queue slot/vtable layout) and whether
+0x22372c0 runs before the crash.
+
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
 CreatePlacedRawShaderResourceViewX 70).
