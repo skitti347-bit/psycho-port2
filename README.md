@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" width="50%" alt="Logo di psycho-port2" />
+</p>
+
 # psycho-port2
 
 A memory-first compatibility layer for an Xbox Series title on Windows.
