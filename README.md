@@ -2,27 +2,27 @@
   <img src="logo.jpeg" width="100%" alt="Logo di psycho-port2" />
 </p>
 
-# psycho-port2
+# psycho-Port2
 
 A memory-first compatibility layer for an title on Windows.
 
 Like a certain PS1 boss who read your memory card, this project reads the
 game's memory — and manages it properly.
 
-## The problem
+## The Problem
 
 Existing forks are built for console-grade 1:1 graphics and powerful hardware.
 Their memory management is scattered across three uncoordinated managers that
 each decide on their own when to free. On modest hardware this exhausts RAM
 and crashes.
 
-## The Project
+## The Solution
 
-Start from the official console SDK specification (headers and docs), not
+Start from the official SDK specification (headers and docs), not
 from a dirty fork, and make the resource manager the core of the design — not a
 patch bolted on afterwards.
 
-## The law (hard target)
+## The Law (hard target)
 
 - 8 GB VRAM
 - 16 GB RAM
