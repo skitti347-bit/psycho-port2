@@ -131,12 +131,18 @@ resolve lambda) before 0x162b780 reads it. Boot120 (corrected diagnostic) confir
 the fatal is the font assert 0x19f4f58 (code 0x80000003, rcx 0x80070057); the
 boot118/119 "access violation at 0xd7082a96" was a SELF-INFLICTED artifact of the
 bad diagnostic (read of the wrong slot [0x60fb98b] + IsBadReadPtr probe), not a
-real crash. Open: the lazy-string resolve protocol (call getter → object → lambda
-0xfe9a70 at [obj+0x40]). Disassembled the resolve lambda (real entry 0xfe99d0):
-it reads a config-source global [rip+0x9b6d3fc] = 0xab56e38, which is BSS/empty
-(0 RIP-relative writers found in .text), so the config source is never populated
-— the lambda short-circuits and produces nothing. Open: who populates 0xab56e38
-(the config loader) and why it does not run.
+real crash. Lazy-string resolve protocol (fully traced): the getter 0x58a9950
+returns its cache [0x684b990], lazily initialized by 0xc884b0 (allocates a 0x80-byte
+object via 0x4f97130, ctor 0xc88520, stores the resolve lambda at [obj+0x40],
+caches at [0x684b990]). The resolve lambda (entry 0xfe99d0) checks game-state
+globals (0xaaade28, 0xab56e38 — 0xab56e38 is a global STATE field written by
+0x5c222e0, NOT a config source) and resolves an ID at [obj+0x9c] through a HASH
+TABLE (0x4eaa5a0 → hash lookup 0x4eaa5c0, returns [entry+0x1f08]). So the config
+value is resolved from the game's asset/object table, which is populated by the
+RPF archive loading. The table is empty (no RPF registration yet: [0xc04]=0), so
+the getter resolves to nothing AND 0x162b780 reads the getter's address as a
+string. Fix belongs to the RPF-loading sector (populate the asset table), not
+this one.
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
