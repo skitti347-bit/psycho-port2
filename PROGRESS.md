@@ -100,17 +100,17 @@ resources and command lists (via CreateCommandListX) are all created with hr=0.
 The title maps ~187 MB of XMem physical pages (all OK) and creates 4 committed
 resources, then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`.
 
-Root cause (measured + traced to the arena): the title's heap arena is INVERTED.
-0x1f67770 (heap object init, called before the arena/bucket allocation) computes
-the arena from the constructor's PHYSICAL-memory arguments and stores base
-[+0x20] = 0xd00000010 and end [+0x1230] = 0x493ffff0 — console unified-memory
-addresses that WRAP around 4 GiB, so on PC base > end. The heap init (0x221a7d0
-→ 0x1cf0d60) then allocates the arena + bucket array via the heap's own malloc,
-and registers the arena block at bucket index 286 (0x1f67770 writes
-[heap_object + 286*8 + 0x30] = arena base). The malloc's bucket walk finds that
-block but computes a NEGATIVE size (base > end) and returns NULL → init assert.
-Fix direction: translate the physical-memory arguments into PC virtual
-addresses (or provide a non-wrapping physical model).
+Root cause (re-traced to the ACTUAL assert): the crash is NOT the heap. The
+failing call is the FONT init (0x43a4911 → 0x580437e → 0x19f4a10), a DDS
+texture parser ('DDS ' magic 0x20534444) loading the font 'HelveticaNeue LT 67
+MdCn'. 0x19f4a10 searches an archive via 0x48c90, which returns NULL because
+its entry count [singleton+0xc04] is empty (or the font file is absent). The
+archive singleton (thread-local, 0x643cd0) IS allocated via 0x4f97130 (the heap
+malloc succeeds), so the heap is NOT the blocker — the earlier bucket-index/
+inverted-arena analysis was a red herring. The RPF archives DO open (DirectStorage
+OpenFile OK for appdata0.rpf / common.rpf / movies.rpf, G: redirect works), but
+the game's archive-manager singleton is not populated → font lookup fails →
+E_INVALIDARG assert. Open: why the archive table is empty (RPF parsing step).
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
