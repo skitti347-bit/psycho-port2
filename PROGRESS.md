@@ -100,17 +100,17 @@ resources and command lists (via CreateCommandListX) are all created with hr=0.
 The title maps ~187 MB of XMem physical pages (all OK) and creates 4 committed
 resources, then fails its init assert (rva 0x19f4f58) with `E_INVALIDARG`.
 
-Root cause (measured at the crash): the title's custom heap has an allocated
-arena but an EMPTY bucket index. The heap object (RVA 0x71c1560) has its vtable
-set (0x62fc060) and its arena defined by console PHYSICAL addresses: base
-[+0x20] = 0xd00000010, size/end [+0x1230] = 0x493ffff0 (the console unified-
-memory layout, meaningless on PC). The heap init (0x221a7d0 → 0x1cf0d60)
-allocates the arena (9376 B) + bucket array (0x730 B) via the heap's own malloc
-(0x4fac3c0 → vtable[0] 0x4b940), then initializes each bucket (0x221a1f0). But
-the bucket INDEX at [heap_object + 0x30] (size-class → bucket pointers, 287
-entries) stays all-NULL, so the malloc's bucket walk (0x55aa580/0x55aa530)
-returns NULL and the init aborts. Open question: how the first allocations
-bootstrap before the bucket index is populated.
+Root cause (measured + traced to the arena): the title's heap arena is INVERTED.
+0x1f67770 (heap object init, called before the arena/bucket allocation) computes
+the arena from the constructor's PHYSICAL-memory arguments and stores base
+[+0x20] = 0xd00000010 and end [+0x1230] = 0x493ffff0 — console unified-memory
+addresses that WRAP around 4 GiB, so on PC base > end. The heap init (0x221a7d0
+→ 0x1cf0d60) then allocates the arena + bucket array via the heap's own malloc,
+and registers the arena block at bucket index 286 (0x1f67770 writes
+[heap_object + 286*8 + 0x30] = arena base). The malloc's bucket walk finds that
+block but computes a NEGATIVE size (base > end) and returns NULL → init assert.
+Fix direction: translate the physical-memory arguments into PC virtual
+addresses (or provide a non-wrapping physical model).
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
