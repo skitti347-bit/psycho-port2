@@ -201,3 +201,38 @@ CreatePlacedRawShaderResourceViewX 70).
    descriptor into the shadow descriptor heap.
 3. Make the title's descriptor accounting line up so its 2 MiB budget holds.
 4. Proceed through root-signature binding and the frame loop.
+
+## CORRECTION (boot130-134) — content IS read, config is "G:/", not a getter
+
+Two earlier conclusions were wrong and are corrected here:
+
+1. The .rpf content IS read. With a ReadFile import-hook (w_ReadFile logging
+   result/got), the game reads the 12 .rpf files via plain kernel32 ReadFile
+   (result=1, got=4096/4784/...). The "DirectStorage queue never created ->
+   content never read" hypothesis was wrong: reading goes through ReadFile,
+   not the DS queue. The DS OpenFile (12x) only maps the files; the actual
+   bytes come from ReadFile.
+
+2. The config read by 0x162b780 is a PLAIN STRING "G:/" at [0x74530b0] (the
+   content root), NOT the lazy getter at [0x74550b0]. Trace order (boot134):
+   0x162b780 runs FIRST (rcx=0xd0156d840 heap singleton, rdx=base+0x74530b0)
+   before the RPF chain. The fatal dump's rsi (0x7ffed3dadbe8) is a DIFFERENT
+   object than the singleton, so "obj_count=0 / cfg_count=0" were reading the
+   wrong object. The getter at [0x74550b0] (0x58a9950) is unrelated.
+
+3. The REAL wall is still the empty asset hash table: hash_base [0xabbe030]=0
+   even though the RPF chain completes (0xfc2530 field non-zero) and the
+   content is read. The 4 RIP-writers found (0x21bdf88/0x21bdfb0 ->
+   [0xabbe040]/[0xabbe030], 0x3f3797f/0x3f379a9 -> zero) are static-init /
+   cleanup (imm32 writes), NOT the populate. The populate writes [0xabbe030]
+   via a register (mov [rip+disp], reg) and was not caught by the imm32 scan.
+
+Next: byte-scan for `48 89 05/0d` register-writes to [0xabbe030] to find the
+populate function, then trace why it leaves the table empty.
+
+## Pitfall (fixed)
+
+read_cstr_at() on a VALUE read from a config entry ([0x74530b0] = 0x2f3a47 =
+"G:/") treated the inline string bytes as a pointer and caused an AV loop
+(216x 0xc0000005 at rva 0xd7082a96). Never read_cstr_at a config-entry VALUE;
+only read_cstr(base+rva) on a known static address.
