@@ -118,17 +118,21 @@ not the heap and not the file opens). DirectStorage reads are stubs but the
 queue is not created yet, so they are not the cause. Traced further: the
 singleton's entry count is written by the register/parse fn 0x162b780 (called
 from 0x43a478b / 0x43a47eb just before the font init), which resets [0xc04]=0
-then parses a config table at [0x74550b0]. Runtime read (boot117): that slot IS
-populated — 0x58a9950 (a function pointer, set by the initializer 0x22488b0) —
-so the config is present, yet the count stays 0. The missing piece is the step
-that SETS the count to a non-zero value (the real registry/package registration),
-not the config init and not the heap. The count-setter is 0x162b780 itself (a
-strtok-style parser: 0x4dac8f0 strncpy's the config string at [0x74550b0], then
-0x19f59e0 splits it and increments [0xc04] per token). At the crash [0x74550b0]
-= 0x58a9950 (a FUNCTION pointer, set by initializer 0x22488b0), i.e. the config
-is not a string — so 0x162b780 either parses garbage or (more likely) the
-initializer runs AFTER it, leaving [0x74550b0]=NULL when it parses → 0 tokens →
-count 0. Open: verify the initializer-vs-parser ordering.
+then parses a config table at [0x74550b0]. Runtime read (boot117/118): that slot
+IS populated — 0x58a9950 (set by the initializer 0x22488b0) — and 0x58a9950 is a
+LAZY-STRING GETTER: it returns [0x684b990], which is NULL in .data, so the
+getter returns empty. So the config is a getter whose RESULT is empty → 0x162b780
+(the strtok-style parser) sees an empty config → 0 tokens → count 0. The count
+stays 0 because the lazy-string backing globals (e.g. [0x684b990]) are never
+populated — the init that fills them does not run. Boot119 diagnostic CALLED
+the getter directly: it returns 0xd0158db00 (a heap/arena pointer, in the console
+arena 0xd00000010..0x493ffff0), and the bytes there are garbage ("P..\x7f"), so
+the lazy-init loader fn (0xc99e30 + 0xfe9a70) produces an unusable string. Also,
+since boot118 the fatal is no longer the font assert: it is an ACCESS VIOLATION
+at rip 0x7fffa3852a96 (rva 0xd7082a96, inside a system DLL — outside the image),
+rcx = 0x7c08fd5d512df99d which equals the .rdata constant [0x60fb98b] (not in
+.reloc; high dword 0x7c08fd5d / low dword 0x512df99d — a GDK "split/tagged
+pointer" the loader must reassemble+translate and currently does not).
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
