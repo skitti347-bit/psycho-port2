@@ -132,7 +132,11 @@ the fatal is the font assert 0x19f4f58 (code 0x80000003, rcx 0x80070057); the
 boot118/119 "access violation at 0xd7082a96" was a SELF-INFLICTED artifact of the
 bad diagnostic (read of the wrong slot [0x60fb98b] + IsBadReadPtr probe), not a
 real crash. Open: the lazy-string resolve protocol (call getter → object → lambda
-0xfe9a70 at [obj+0x40]).
+0xfe9a70 at [obj+0x40]). Disassembled the resolve lambda (real entry 0xfe99d0):
+it reads a config-source global [rip+0x9b6d3fc] = 0xab56e38, which is BSS/empty
+(0 RIP-relative writers found in .text), so the config source is never populated
+— the lambda short-circuits and produces nothing. Open: who populates 0xab56e38
+(the config loader) and why it does not run.
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
