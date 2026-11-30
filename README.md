@@ -33,7 +33,7 @@ it is rejected in review.
 
 ## Status
 
-M2 — process boots, finds the dump, and logs (check PROGRESS.md)
+M2 — process boots, finds the dump, and logs - check (PROGRESS.md)
 
 ## License
 
