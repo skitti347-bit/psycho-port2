@@ -4,7 +4,7 @@
 
 # psycho-port2
 
-A memory-first compatibility layer for an Xbox Series title on Windows.
+A memory-first compatibility layer for an title on Windows.
 
 Like a certain PS1 boss who read your memory card, this project reads the
 game's memory — and manages it properly.
@@ -33,7 +33,7 @@ it is rejected in review.
 
 ## Status
 
-M0 — process boots, finds the dump, and logs (in progress)
+M2 — process boots, finds the dump, and logs (check PROGRESS.md)
 
 ## License
 
