@@ -122,7 +122,13 @@ then parses a config table at [0x74550b0]. Runtime read (boot117): that slot IS
 populated — 0x58a9950 (a function pointer, set by the initializer 0x22488b0) —
 so the config is present, yet the count stays 0. The missing piece is the step
 that SETS the count to a non-zero value (the real registry/package registration),
-not the config init and not the heap.
+not the config init and not the heap. The count-setter is 0x162b780 itself (a
+strtok-style parser: 0x4dac8f0 strncpy's the config string at [0x74550b0], then
+0x19f59e0 splits it and increments [0xc04] per token). At the crash [0x74550b0]
+= 0x58a9950 (a FUNCTION pointer, set by initializer 0x22488b0), i.e. the config
+is not a string — so 0x162b780 either parses garbage or (more likely) the
+initializer runs AFTER it, leaving [0x74550b0]=NULL when it parses → 0 tokens →
+count 0. Open: verify the initializer-vs-parser ordering.
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
