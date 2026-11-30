@@ -35,7 +35,7 @@ it is rejected in review.
 
 M2 — process boots, finds the dump, and logs - check [UPDATE](PROGRESS.md)
 
-![progress](https://md-badge.ad2ien.dev/value/75)
+![progress](https://progress-bar.xyz/30/?title=Avanzamento%20%20&width=200&color=000000&progress_color=ff3300&progress_background=2d2d2d&progress_number_color=ffffff)
 
 ## License
 
