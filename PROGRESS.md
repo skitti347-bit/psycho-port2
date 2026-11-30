@@ -110,7 +110,12 @@ malloc succeeds), so the heap is NOT the blocker — the earlier bucket-index/
 inverted-arena analysis was a red herring. The RPF archives DO open (DirectStorage
 OpenFile OK for appdata0.rpf / common.rpf / movies.rpf, G: redirect works), but
 the game's archive-manager singleton is not populated → font lookup fails →
-E_INVALIDARG assert. Open: why the archive table is empty (RPF parsing step).
+E_INVALIDARG assert. The RPF archives are VALID and decrypted (magic 'RPF9',
+0x39504652) and the game reads them via real CreateFileW/ReadFile/
+SetFilePointerEx (G: redirect), so the file I/O is fine — the packages are just
+never REGISTERED into the singleton (the RPF parse/register step is the blocker,
+not the heap and not the file opens). DirectStorage reads are stubs but the
+queue is not created yet, so they are not the cause.
 
 Second gap: the descriptor methods are still stubs (CreateShaderResourceView
 slot 18, CreateUnorderedAccessView 19, CreateRenderTargetView 20,
