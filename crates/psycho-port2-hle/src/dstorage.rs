@@ -277,6 +277,22 @@ unsafe extern "system" fn queue_release(this: *mut QueueObject) -> u32 {
     unsafe { &*this }.refs.fetch_sub(1, Ordering::AcqRel) - 1
 }
 
+
+/// Slot 3 = EnqueueRequest. Dump the raw request bytes so the DSTORAGE_REQUEST
+/// layout the title uses can be derived from real data instead of the header
+/// guesswork, then behave as a no-op (the read is implemented next).
+unsafe extern "system" fn q_enqueue(_t: *mut c_void, req: *const u8) -> i32 {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    if n < 3 && !req.is_null() {
+        let mut buf = [0u8; 0x38];
+        std::ptr::copy_nonoverlapping(req, buf.as_mut_ptr(), 0x38);
+        let hex: Vec<String> = buf.iter().map(|b| format!("{:02x}", b)).collect();
+        tracing::warn!(dump = hex.join(""), n, "EnqueueRequest dump");
+    }
+    S_OK
+}
+
 unsafe extern "system" fn queue_stub(_this: *mut QueueObject) -> i32 {
     S_OK
 }
@@ -303,7 +319,7 @@ static QUEUE_VTABLE: QueueVtable = QueueVtable {
         queue_qi as *const c_void,
         queue_add_ref as *const c_void,
         queue_release as *const c_void,
-        q3 as *const c_void,
+        q_enqueue as *const c_void,
         q4 as *const c_void,
         q5 as *const c_void,
         q6 as *const c_void,

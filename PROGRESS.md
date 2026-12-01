@@ -564,3 +564,26 @@ Next concrete work (in order):
      "ready" query reflect it. That replaces 4209 no-op calls with real I/O.
   2. Backtrace capture on assert/fatal (RtlCaptureStackBackTrace).
   3. Re-run and see whether the 0xcc2840 NULL disappears.
+
+
+### DirectStorage queue slot 3: the real request shape (boot174)
+
+Logging slot 3 turned out to be the queue's only hot method (4209 calls/boot).
+The first three calls carry requests of 0x38 bytes; two consecutive ones:
+
+    +0x00  u64  0x1                (constant: request type/options)
+    +0x08  u64  0x1049fd210        (per request: source handle/pointer)
+    +0x10  u64  0x0                (constant: source offset)
+    +0x18  u64  0x10000            (constant: 64 KiB, the chunk size)
+    +0x20  u64  0x1ab1b9cfcc0      (constant across requests: tag/cookie)
+    +0x28  u64  0x1057d7c0         (per request: destination buffer)
+    +0x30  u64  0x4594             (per request: byte count, 17812)
+
+Second call differs only in +0x08 (0x104a0d210), +0x28 (0x10581d60) and +0x30
+(0x4770). So the sensible read is: type, source, source offset, chunk size, tag,
+destination, size — which is enough to implement a synchronous
+"ReadFile(source, offset, size) -> destination" shim for slot 3.
+
+Both the source and the destination live in the title's own heap
+(0x10xxxxxxx), so the read has to go through the handle our
+IDStorageFactory::OpenFile returned, not a raw path.
