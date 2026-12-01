@@ -1,0 +1,13 @@
+[package]
+name = "psycho-port2-loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+psycho-port2-pe = { workspace = true }
+psycho-port2-hle = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+windows-sys = { workspace = true }

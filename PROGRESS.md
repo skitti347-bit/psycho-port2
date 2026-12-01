@@ -410,3 +410,51 @@ Next: explain 0x500000020 — catch the exact allocation that returns it (break
 on 0x247f675 filtered by the request size) and check whether the title's heap
 was corrupted by a write of ours or by an uninitialised callbacks table in the
 memory-manager interface.
+
+## ROOT CAUSE OF THE 0x...00000020 POINTERS (boot151-157): CONSOLE VA RESERVATIONS, COMMIT ON TOUCH
+
+The bogus destinations are not heap garbage, they are console-style address
+space windows the title reserves itself and then writes into without committing:
+
+  - Mapping 0x5_0000_0000 by hand made the SAME crash reappear at 0x9_1000_0020,
+    i.e. the value is a window base + tiny offset, not a heap block.
+  - A startup probe of 0x9_1000_0000 (before the entry point) reports
+    state=MEM_FREE, so nobody pre-reserved it: the title does it later.
+  - At fault time VirtualQuery(0x9_1000_0000) reports base=0x910000000,
+    RegionSize=0x200000000 (8 GiB), state=MEM_RESERVE, Protect=0x0 — the
+    title reserved 8 GiB of address space and expects commit-on-touch (console
+    unified memory), then wrote at +0x20.
+  - Windows refuses to commit into that reservation from outside: VirtualAlloc
+    (MEM_COMMIT) returns ERROR_INVALID_ADDRESS, and VirtualFree(MEM_RELEASE)
+    also fails, which is what a VirtualAlloc2 placeholder reservation looks
+    like (VirtualQuery shows MEM_RESERVE with Protect=0 for placeholders).
+
+So the VEH now has a demand-map: on an access violation whose fault address is
+in the user range it tries, in order, (a) a 64 MiB MEM_RESERVE|MEM_COMMIT
+window, (b) a single 4 KiB page, (c) MEM_COMMIT only, (d) release + re-reserve
+the same footprint + commit, logging which strategy worked, and it re-runs the
+faulting instruction. A repeated fault at the same address is not remapped, so
+a genuine bug still surfaces. That is how the 0x910000020 window was identified
+as an 8 GiB reservation rather than a corrupt pointer.
+
+FIX (boot159): the reservations were OUR OWN doing. XMemVirtualAlloc turned
+"64K pages, no MEM_COMMIT" into a real MEM_RESERVE_PLACEHOLDER, and a
+placeholder can never be committed from outside — that is why every strategy in
+the demand-map returned 487. It now reserves NORMALLY (MEM_RESERVE only, RW)
+for that case, and the loader's demand-map commits each block on first touch.
+XMemMapPhysicalPages keeps working because its first two strategies
+(MEM_COMMIT|MEM_RESERVE, then MEM_COMMIT) now succeed.
+
+Result: the memcpy fault is gone. boot159 logs
+`demand-mapped console address window ... how="commit only"` at 0x95fe16000 and
+the title runs past the whole allocation, then stops on its OWN assert:
+exception 0x80000003 (int3) at rva 0x344196, right after
+`GetResourceAllocationInfo ... size=18446744073709551615 align=65536`, i.e. the
+PC D3D12 runtime rejects the console resource desc and the title asserts on the
+SIZE_MAX footprint. Exit code 3, no access violations.
+
+Next: log the full D3D12_RESOURCE_DESC that reaches slot 25 when the footprint
+comes back as SIZE_MAX (Dimension, Width, Height, DepthOrArraySize, MipLevels,
+Format, SampleDesc, Layout, the console flag bits) and translate the field the
+PC runtime refuses, the same way the console-only command-signature argument
+type 105 was handled.
