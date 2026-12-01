@@ -303,3 +303,24 @@ Next: decide the fix for type 105 — (a) map it to a PC-valid type if it has a
 PC equivalent (mesh/ray dispatch?), or (b) have the HLE synthesise a console
 signature wrapper instead of forwarding to the host, and handle it in
 ExecuteIndirect. Then re-run and see the next wall.
+
+## FIXED (boot140) — assert gone; title now streams through DirectStorage
+
+Took option (b): create_command_signature() now synthesises a signature
+wrapper (wrap_query_heap(null)) when the host rejects a console-only argument
+type, returning S_OK. Result in boot140:
+
+  - trace bp at 0x247967a (`mov sil,1`) HITS: 0x2478440 returns TRUE.
+  - the font/window assert at 0x19f4f58 is GONE (no fatal there).
+  - title continues: CreateCommittedResource, CreateCommandAllocator,
+    CreateFence, and **CreateQueue OK x17** from the DirectStorage HLE —
+    the DS queue that earlier never got created is now created and used.
+
+Next wall (new): access violation, NULL deref at rva 0x4f65844
+(`mov rax,[rcx]` with rcx = [rsi+0x30] = 0; caller 0x4f65820, rsi first
+dword = "sdsm"). Object at +0x30 is NULL — either a missing init or a
+console-only sub-object the HLE returns 0 for. Next: identify what fills
+[rsi+0x30] and why it stayed NULL.
+
+Note (technique): the VEH [rsp] stack dump + trace bps on the failure/success
+branches located this in a few runs; disasm-only inference had failed 3 times.
