@@ -243,29 +243,30 @@ read_cstr_at() on a VALUE read from a config entry ([0x74530b0] = 0x2f3a47 =
 (216x 0xc0000005 at rva 0xd7082a96). Never read_cstr_at a config-entry VALUE;
 only read_cstr(base+rva) on a known static address.
 
-## BREAKTHROUGH (boot135, VEH stack dump) — assert = RegisterClassExA fails
+## BREAKTHROUGH (boot135, VEH stack dump) — the REAL assert chain
 
 Dumped the return-address stack from the VEH ([rsp+0..0xb8]) instead of cdb.
-The REAL call chain (disasm-inference had the wrong function):
+Real chain (disasm-inference had the wrong function):
 
   0x5804379 `call 0x19f4df0` -> 0x19f4df0 (init, 0x19f4df0..0x19f5297)
     -> 0x19f4f4a call 0x24781d0; 0x19f4f4f call 0x2478440
     -> 0x19f4f54 test al,al; jne; 0x19f4f58 int3   (asserts when 0x2478440 == 0)
 
-0x2478440 returns FALSE because at 0x24784d5 it does `call [rip+0x431b77d]`
-(IAT 0x6793c58 = RegisterClassExA, ext-ms-win-rtcore-ntuser-window-ansi),
-then `test ax,ax; je 0x24787a7` — RegisterClassExA returns 0 (ATOM=0 = fail).
-rcx=0x80070057 = E_INVALIDARG (GetLastError 0x57) matches a bad WNDCLASSEX.
+0x2478440 is a window/display init. Instrumented log (boot135) shows ALL of
+these SUCCEED: RegisterClassExA (ATOM 49706, hInstance=0x7ffecc7d0000 valid),
+CreateWindowExA (HWND 0x3500fa), D3D12XboxCreateDevice (S_OK, device
+0x1e63a34d5b0). So the earlier "RegisterClassExA fails / hInstance=0" and
+"D3D12XboxCreateDevice fails" hypotheses were BOTH wrong.
 
-So the assert is WINDOW CREATION, not fonts/config. The whole earlier
-"font DDS parser 0x19f4a10 -> 0x48c90 search -> config/hash-table" chain was
-on the wrong function (0x19f4a10 is a LATER call, after 0x19f4df0 returns).
+The real failure is the LAST call in 0x2478440:
+  0x2478766 mov rcx,[0x8759d00]   ; the display/device object
+  0x247878a call [rax+0x40]       ; vtable/function-table entry +0x40
+  0x2478796 test esi,esi; jns ok  ; esi = HRESULT
+  0x24787a7 xor esi,esi           ; <0 -> returns FALSE -> assert
+The same object already answered three earlier calls `[rax+0xd0]` with
+r9d=1,2,3 (so the object is alive); only `[rax+0x40]` returns a negative
+HRESULT. If the object is the console device, +0x40 is DeviceFunctionTable
+entry 5 (after query_interface/add_ref/release), i.e. an HLE stub.
 
-Likely cause: the WNDCLASSEXA built at 0x2478486-0x24784ca sets hInstance
-(offset 0x18) = rdx = [0x75e3418] (a global), which is probably 0/invalid on
-PC (console module-handle semantics). Other fields look valid (cbSize 0x50,
-style 3, wndproc r8, class name [rip+0x43031b4]).
-
-Next: dump [0x75e3418] in the VEH to confirm hInstance==0, then hook
-RegisterClassExA (or patch the caller) to supply a valid HINSTANCE
-(GetModuleHandleW(NULL)).
+Next: dump [0x8759d00], its vtable, and [vtable+0x40] in the VEH to identify
+the exact method; if it is an HLE stub, implement it (or make it return S_OK).
