@@ -533,3 +533,34 @@ from rbx, not from the struct our slot-25 delegate filled, and it calls
 logging stub recorded zero calls). That call leaves the destination untouched,
 so the title reads junk with a non-zero high dword and asserts. Next step: catch
 the caller chain of the 0xcc2861 NULL dereference and identify that object.
+
+
+### Follow-up (boot172-173): the NULL is passed IN, not produced there
+
+Disassembly of the faulting function (0xcc2840) is unambiguous:
+
+    0xcc284c  mov rdi, rcx
+    0xcc284f  test rcx, rcx
+    0xcc2852  je 0xcc2936          ; assert (rcx == NULL)
+    0xcc2861  test byte [rdi+0x10], 4   ; <-- the AV, rdi == NULL
+
+So the assert is the guard for a NULL argument and the fault is only the
+fall-through after we skip it: some caller passes rcx == 0. The raw [rsp..]
+words at the assert are non-image values, so the next session should capture a
+real backtrace (RtlCaptureStackBackTrace in the VEH) instead of scanning the
+stack by hand.
+
+Where the NULL most plausibly comes from is the streaming path: the title calls
+the DirectStorage queue 4209 times per boot and every method is a no-op that
+returns S_OK without reading a byte, so buffers stay empty and structures that
+should have been populated by a completion contain NULL. That is an
+implementation gap, not a translation bug — the queue has to be real.
+
+Next concrete work (in order):
+  1. Implement the queue for real: slot 3 EnqueueRequest -> parse
+     DSTORAGE_REQUEST and ReadFile into Destination+DestinationOffset,
+     slot 4 EnqueueStatus -> write the HRESULT into the status array,
+     slot 6 Submit -> mark the batch complete, and make the status array's
+     "ready" query reflect it. That replaces 4209 no-op calls with real I/O.
+  2. Backtrace capture on assert/fatal (RtlCaptureStackBackTrace).
+  3. Re-run and see whether the 0xcc2840 NULL disappears.

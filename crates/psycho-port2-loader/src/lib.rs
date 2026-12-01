@@ -584,11 +584,18 @@ unsafe extern "system" fn title_veh(info: *mut EXCEPTION_POINTERS) -> i32 {
         let byte = unsafe { std::ptr::read_volatile(rip as *const u8) };
         if byte == 0xCC {
             let n = ASSERT_SKIPS.fetch_add(1, Ordering::Relaxed) + 1;
+            let sp = ctx.Rsp as usize;
+            let st = |i: usize| format!("{:#x}", unsafe { std::ptr::read_volatile((sp + i * 8) as *const u64) });
             tracing::warn!(
                 rva = format!("{:#x}", rva),
                 rip = format!("{:#x}", rip),
                 rsi = format!("{:#x}", ctx.Rsi),
                 rcx = format!("{:#x}", ctx.Rcx),
+                s0 = st(0),
+                s1 = st(1),
+                s2 = st(2),
+                s3 = st(3),
+                s4 = st(4),
                 total = n,
                 "title assert (int3) skipped"
             );
