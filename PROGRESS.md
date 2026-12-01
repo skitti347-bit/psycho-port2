@@ -324,3 +324,25 @@ console-only sub-object the HLE returns 0 for. Next: identify what fills
 
 Note (technique): the VEH [rsp] stack dump + trace bps on the failure/success
 branches located this in a few runs; disasm-only inference had failed 3 times.
+
+## MILESTONE (boot141) — THE GAME WINDOW OPENS ("Americas")
+
+The NULL at sdsm+0x30 came from IDStorageFactoryX2 slot 5: it was a
+stub_methods! stub returning E_NOTIMPL without filling the out-pointer
+(5th arg). Implemented method5 to hand back a live stub object. boot141:
+
+  - slot5 -> stub object x17, CreateQueue OK x17.
+  - ZERO fatal exceptions: the run no longer crashes at all.
+  - Process keeps running; PowerShell reports MainWindowTitle = "Americas"
+    (the title's own window) — the title now gets through window + device +
+    DirectStorage init and shows its window.
+
+Remaining: the title then spins (Responding=False, ~100% CPU, log stops after
+the 17 queues). The spin is a sync loop at 0x4f657cc calling 0x4f65820, which
+returns FALSE unless byte [sdsm+0x78] == 1 AND (count [sdsm+0x64] == 0 OR the
+sdsm sub-object's vtable+0x18 returns TRUE). The sdsm ctor sets [sdsm+0x78]=0
+and our stub vtable+0x18 returns S_OK(0), so the wait never completes.
+
+Next: make the sdsm sub-object's vtable+0x18 report completion (return 1) and
+find what is supposed to set [sdsm+0x78]=1, so the sync loop can exit and the
+present/frame path runs.
