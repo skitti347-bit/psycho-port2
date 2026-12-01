@@ -348,6 +348,14 @@ unsafe extern "system" fn get_resource_allocation_info(
         std::ptr::copy_nonoverlapping(p_descs as *const u8, scratch.as_mut_ptr(), 52 * n);
         let flags = scratch.as_mut_ptr().add(48) as *mut u32;
         *flags &= 0x7f; // keep only PC D3D12_RESOURCE_FLAGS bits
+        // The console desc also carries console-only texture layouts (observed
+        // 0x105). Anything above D3D12_TEXTURE_LAYOUT_64KB_STANDARD_SWIZZLE(3)
+        // makes the PC runtime return SIZE_MAX, so fall back to UNKNOWN, which
+        // lets D3D12 pick the layout itself.
+        let layout = scratch.as_mut_ptr().add(0x2c) as *mut u32;
+        if *layout > 3 {
+            *layout = 0;
+        }
         scratch.as_ptr() as *const c_void
     } else {
         p_descs
@@ -358,7 +366,38 @@ unsafe extern "system" fn get_resource_allocation_info(
     unsafe { f(pc, ret_ptr, visible_mask, num_descs, pc_desc) };
     let size = unsafe { *(ret_ptr as *const u64) };
     let align = unsafe { *((ret_ptr as *const u8).add(8) as *const u64) };
-    tracing::warn!(visible_mask, num_descs, size, align, "GetResourceAllocationInfo");
+    // When D3D12 refuses the desc it writes SIZE_MAX; dump the fields the PC
+    // runtime validates so the console-specific one can be translated.
+    let (dim, width, height, depth, mips, fmt, samp, layout, flags) = unsafe {
+        let p = pc_desc as *const u8;
+        (
+            *(p as *const u32),
+            *(p.add(0x10) as *const u64),
+            *(p.add(0x18) as *const u32),
+            *(p.add(0x1c) as *const u16),
+            *(p.add(0x1e) as *const u16),
+            *(p.add(0x20) as *const u32),
+            *(p.add(0x24) as *const u32),
+            *(p.add(0x2c) as *const u32),
+            *(p.add(0x30) as *const u32),
+        )
+    };
+    tracing::warn!(
+        visible_mask,
+        num_descs,
+        size,
+        align,
+        dim,
+        width,
+        height,
+        depth,
+        mips,
+        fmt = format!("{:#x}", fmt),
+        samp,
+        layout,
+        flags = format!("{:#x}", flags),
+        "GetResourceAllocationInfo"
+    );
 }
 
 // slot 26 = GetCustomHeapProperties -> PC slot 26.

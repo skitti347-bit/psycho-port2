@@ -453,8 +453,16 @@ exception 0x80000003 (int3) at rva 0x344196, right after
 PC D3D12 runtime rejects the console resource desc and the title asserts on the
 SIZE_MAX footprint. Exit code 3, no access violations.
 
-Next: log the full D3D12_RESOURCE_DESC that reaches slot 25 when the footprint
-comes back as SIZE_MAX (Dimension, Width, Height, DepthOrArraySize, MipLevels,
-Format, SampleDesc, Layout, the console flag bits) and translate the field the
-PC runtime refuses, the same way the console-only command-signature argument
-type 105 was handled.
+Then (boot160-161) the refused desc was dumped field by field: dim=4,
+width/height/depth=1, mips=1, fmt=0x1c, samp=1, flags=0 and **layout=0x105** —
+not a valid PC D3D12_TEXTURE_LAYOUT (only 0..3 exist). The console desc carries
+its own layout enum. get_resource_allocation_info now masks the layout to
+UNKNOWN when it is above 3 (like it already did for the flags word):
+
+  boot160: 22 x GetResourceAllocationInfo, the last ones returning SIZE_MAX.
+  boot161: ZERO SIZE_MAX — real footprints (4096/4096, 4194304/4194304), so the
+           title gets past the D3D12 assert at rva 0x344196 and stops later, on
+           a different int3 assert at rva 0xabfe1b.
+
+Next: identify the assert at 0xabfe1b (function bounds + the failing predicate)
+and keep translating the console-only fields the PC runtime rejects.
