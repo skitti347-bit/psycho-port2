@@ -222,13 +222,19 @@ Two earlier conclusions were wrong and are corrected here:
 
 3. The REAL wall is still the empty asset hash table: hash_base [0xabbe030]=0
    even though the RPF chain completes (0xfc2530 field non-zero) and the
-   content is read. The 4 RIP-writers found (0x21bdf88/0x21bdfb0 ->
-   [0xabbe040]/[0xabbe030], 0x3f3797f/0x3f379a9 -> zero) are static-init /
-   cleanup (imm32 writes), NOT the populate. The populate writes [0xabbe030]
-   via a register (mov [rip+disp], reg) and was not caught by the imm32 scan.
+   content is read. A full byte-scan of .text found only 4 WRITES to the hash
+   globals ([0xabbe024]/[0xabbe030]/[0xabbe040]), and disasm shows they are ALL
+   reset/cleanup: 0x21bdf80 and 0x3f37910 both zero the fields and free the
+   pointers (call 0x4d9c130). There is NO register-write (`48 89`/`4c 89`), NO
+   imm32-write with a non-zero value, and NO `lea` to any of the 3 globals —
+   551 reads, 0 non-reset writes. So the hash table is NEVER populated by any
+   rip-relative or LEA-based code before the assert. Either the populate uses
+   an absolute address (`48 a3 moffs64`, unlikely for PIE-style code) or the
+   table is populated lazily and that path never runs.
 
-Next: byte-scan for `48 89 05/0d` register-writes to [0xabbe030] to find the
-populate function, then trace why it leaves the table empty.
+Next: get a cdb stack trace AT the assert (sxe -c "k;q" av / bp on base+0x19f4f58)
+to pin the exact call chain — disasm-inference has already burned 2 wrong-global
+hypotheses (0x74550b0 getter vs 0x74530b0 "G:/"), so read the real call site.
 
 ## Pitfall (fixed)
 
