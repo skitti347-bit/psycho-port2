@@ -478,10 +478,11 @@ The bars were optimistic. What actually holds, checked against a boot161-163 log
     queries real footprints (31 GetResourceAllocationInfo), but 673 calls land
     on generic stubs (device slots 70, 86, 104-110) and 10 on the generic
     GraphicsCommandList stub, and nothing has ever been submitted/presented.
-  - M2.5 Layer Other was 50%, corrected to 35%: the DirectStorage queue is a
-    pure no-op — the title now calls its methods 4209 times and every single
-    call returns S_OK without touching a byte of the requested data. The
-    streaming path only "works" in the sense that it no longer blocks.
+  - M2.5 Layer Other was 50%, corrected to 35% (boot174-era reason: the
+    DirectStorage queue as a pure no-op). Boot176 removed that reason: the
+    queue now performs real reads/inflate/writes (4204 requests, verified in
+    the log). Raised to 45%: streaming I/O works end to end, but the layer
+    still dies right after on a resource-registry lookup (the new wall).
   - Full Playable was 23%, corrected to 12%: the window opens and init runs,
     but no frame has ever been produced for present. Calling that a fifth of
     "playable" was flattery.
@@ -587,3 +588,277 @@ destination, size — which is enough to implement a synchronous
 Both the source and the destination live in the title's own heap
 (0x10xxxxxxx), so the read has to go through the handle our
 IDStorageFactory::OpenFile returned, not a raw path.
+
+
+### THE QUEUE IS REAL (boot175-176): reads, zlib, writes — verified
+
+Full DirectStorage queue implementation in dstorage.rs, from `dstorage_xs.h`
+(GDKX 10.0.26100.9661, gen9) plus runtime probes. Vtable orders (0-2 =
+IUnknown): factory 3=CreateQueue 4=OpenFile 5=CreateStatusArray
+6=SetCpuAffinity 7=SetDebugFlags 8=SetStagingBufferSize 9=GetStats(X1)
+10=CreateQueue1(X2); queue 3=EnqueueRequest 4=EnqueueStatus 5=EnqueueSignal
+6=Submit 7=CancelRequestsWithTag 8=Close 9=GetErrorEvent 10=RetrieveErrorRecord
+11=Query 12=EnqueueSetEvent(X1) 13=Query1(X2); status array 3=IsComplete
+4=GetHResult; file 3=Close 4=GetHandle. The mysterious "slot5 sub-object"
+(sdsm+0x30, polled at vtable+0x18 by the sync loop) is simply the
+CreateStatusArray status array — IsComplete.
+
+THE REQUEST LAYOUT DIFFERS FROM THE HEADER (boot175, first-8 probe). This
+title's DSTORAGE_REQUEST is shifted one slot vs the gen9 header through the
+middle:
+
+    +0x00 u64 Options (bit0 = ZlibDecompress; observed value 1)
+    +0x08 u64 Destination   (committed XMem arena, exact 64 KiB stride/request)
+    +0x10 u64 reserved (0)
+    +0x18 u64 DestinationSize (0x10000 = the inflated page)
+    +0x20 u64 File (IDStorageFileX* — matched one of our OpenFile objects
+                    EXACTLY: 0x177eea30060 was our 4th registered FileObject)
+    +0x28 u64 FileOffset (sequential offset into the archive, ~274 MB into
+                          appdata0.rpf, advancing by the previous request's
+                          compressed size rounded to 16)
+    +0x30 u32 SourceSize (compressed bytes, ~17-18 KB)
+
+The boot174 doc reading ("source at +0x08, destination at +0x28") was one slot
+off: dst_size=0, src=0x10000 and file_offset=1.6TB were all shifted fields.
+
+Boot176 result — the queue works for real:
+- 17 queues + 17 status arrays created (CreateQueue1 / CreateStatusArray)
+- 4204 requests executed in 5 auto-submits (43, 7, 2, 475, 3677):
+  ReadFile at the request's FileOffset on the real kernel handle, zlib inflate
+  (miniz_oxide), full 65536-byte pages written into the destination arena
+- zero failures: no "not writable", no "inflate failed", no size mismatch
+- DirectStorage streaming is CLEARED: the buffers are no longer empty.
+
+The VEH backtrace (RtlCaptureStackBackTrace, skip=2: handler+dispatcher)
+works and prints true in-image RVAs.
+
+
+### NEW WALL (boot176): the 0xcc2840 NULL does NOT come from streaming
+
+The crash is IDENTICAL to boot175 (reads were no-ops) and boot174: int3 at
+0xcc2936 (rcx=0) then AV 0xc0000005 at 0xcc2861. Real reads did not change it:
+the NULL is not the missing stream data.
+
+The real chain (backtrace, identical in all three crashes):
+
+    0xcc2861 <- 0x5bfec15 <- 0x3750bb7 <- 0x43a4931 <- 0x224070b <- 0x23cf00a <- 0x2215eca
+    (footprint assert 0xabfe1b, fired twice with -42 then -51, shares the same
+     tail via 0x193e1df <- 0x34c001 <- 0x5bfeb90 / 0x5bfebce)
+
+Disasm of 0x5bfeb40..0x5bfec20 (the function that passes the NULL):
+
+    0x5bfeb52  movabs rcx, 0xad8df9f665b4d922   ; constant hash
+    0x5bfeb83  mov dword [rsp+0x28], 0x28       ; struct size 0x28
+    0x5bfeb8b  call 0x5204e60                   ; HASH LOOKUP (jmp 0x34beb0)
+    0x5bfeba6  mov [rip+0x19ec0bb], rax         ; result -> global
+    0x5bfeb90  movabs rcx, 0x521e36b36ffacf9    ; second hash, size 0x48
+    0x5bfebc9  call 0x5204e60
+    0x5bfebd5  mov rcx, [rip+0x19ec08c]         ; FIRST result
+    0x5bfec10  call 0xcc2840                    ; <- rcx = first lookup result
+
+So the NULL is the first hash-lookup's result: 0x5204e60(0xad8df9f665b4d922,
+size 0x28) returns NULL, the global keeps 0, and 0xcc2840(NULL, out, out)
+asserts then AVs (it checks rcx==0 at 0xcc284f and `test byte [rdi+0x10], 4`
+at 0xcc2861). 0x5204e60 is a tail jump into 0x34beb0.
+
+The lookup trace-hits show the string "appdata0.rpf" being processed
+(0xfc21c0 with rdx = the static string at rva 0x74539f6) and the chain
+0xfc2490 -> 0xfc2540/0xfc2530 -> 0x1fb2600. The fatal dump's search_str =
+"appdata0.rpf", cfg = "G:/". The second sync-loop trace (0x4f65829) shows
+flag78=1 with count64=0 — the title's sdsm completes but counts nothing.
+
+Working hypothesis for next session: the lookup is the resource/mount registry
+(entries registered by path hash when archives are opened). The precomputed
+hash 0xad8df9f665b4d922 finds no match — either the mount that should register
+it never ran (an HLE gap earlier in init), or the registered key differs
+(path form, case, "G:/" prefix). Next step: disassemble 0x34beb0 (the real
+lookup) and find the writer side, then compare the searched key against the
+registered ones; add a trace on the hash comparisons inside 0x34beb0.
+
+Tooling: static disasm via D:\Download\psycho-port2-analysis\disasm.py
+(capstone) on D:\Download\GTA6.Xbox.v1.0.2.1\game_scarlett_master.exe;
+image_base 0x140000000. Boot logs are stdout redirects
+(scratch_boot175.log / scratch_boot176.log in the repo, gitignored).
+
+
+### Il punto esatto del NULL (boot177-178): il secondo validatore
+
+Trace nuovi (boot177/178, siti 0x2478140 / 0x34c0c8 / 0x5bfebd5 + i quattro
+risultati dei lookup hash):
+
+- Il predicato 0x2478140 sul descrittore fallito PASSA: dims 1x1 non-zero e
+  byte+0xd = 0 (bit1 clear → default pass). NON è lui il NULL.
+- 0x34beb0 ha un SECONDO cancello: 0x34bffc chiama 0x193de10 (validatore
+  dell'OGGETTO view, rcx = oggetto, rdx = r13) e `test al,al / je 0x34c0c0`
+  → NULL. C'è anche `test bpl,8 / je 0x34c0ca` che pero' ritorna rsi (non-NULL).
+  Quindi il fallimento vera e' il return FALSE di 0x193de10.
+- Il descrittore fallito (boot177, rdi = 0xacf7bff392): u64@0 =
+  0x1c01000100010001 → word+0 = 1, word+2 = 1 (1x1), byte+4 = 1, byte+6 = 1,
+  byte+7 = 0x1c (stesso FORMATO della risorsa 4K che passa!), byte+8..0xb =
+  ff 02 10 01, byte+0xd = 0. Il 1x1 e' DELIBERATO (costruito da 0x501f4a0 con
+  kind 0x1c e w=h=1 a 0x5bfeae5), non un fallback per lookup mancante.
+- Le 4 lookup hash d'inizio funzione (0x8e8930, tabella murmur3-style con
+  finalizzatore 0x85ebca6b/0xc2b2ae35, `dl` sceglie il set di bucket) tornano
+  TUTTE ID validi (boot178): 0x469, 0x49, 0x14, 0x4d. La "risorsa mancante"
+  e' falsa anche questa.
+- 0x5bfebd5 conferma: il globale 0x7BEAC68 = 0 → 0xcc2840(NULL).
+
+Lo stato dell'indagine: la creazione della view 1x1 (formato console 0x1c,
+byte+8..0xb = ff 02 10 01) viene respinta dal validatore 0x193de10 che guarda
+i CAMPI DELL'OGGETTO ([rsi+0xe] word vs 0x100 + bit9, [rsi+0x10]>>3&3,
+[rsi+0x44]&0x10, ...) — campi riempiti dal builder 0x164db0 a partire dal
+descrittore e dalle risposte di sistema. Il sospetto: un formato/una risposta
+di sistema che il titolo si aspetta diversa (il 0x1c e' lo stesso formato
+della view 4K che invece passa: la differenza e' solo nelle dims e nei byte
++8..0xb).
+
+Prossimo passo (chirurgico): trace one-shot su 0x193de10 (entry: rcx =
+oggetto → dump word [rcx+0xe], [rcx+0x10], byte [rcx+0x44], e rdx/r13) e
+sugli EXIT del validatore, per vedere quale sub-check torna FALSE. I percorsi
+di uscita visti nel disasm: 0x193e2e8, 0x193e314, piu' la coda.
+
+
+### Il gate FINALE del NULL (boot179): slot 133 del singleton di sistema
+
+Fatto il confronto pass/fail del validatore 0x193de10 (trace one-shot entry vs
+il fallimento 0x34c0c0, boot179):
+
+    oggetto che PASSA  (prima chiamata, altro contesto): word[obj+0xe]=0xa8,
+                        word[obj+0x10]=0x981, byte[obj+0x44]=0x11
+    oggetto che FALLISCE (la nostra view 1x1):  word[obj+0xe]=0x28,
+                        word[obj+0x10]=0x981, byte[obj+0x44]=0x00
+
+I check intermedi (ebp != 0x100 + bit9, (word+0x10>>3)&3, bit4 di +0x44) si
+comportano UGUALE nei due casi finché word[obj+0x12]: 0 nel passante vs
+0x30=48 nel fallito (un INDICE: il bounds-check 47 < count della tabella
+[rip+0x9005bff] passa) → ramo 0x193e02b. Con bpl=0x28 (bit5 0x20 e bit6 0x40
+SPENTI, al contrario del passante 0xa8 che li ha accesi) → r12=0 → 0x193e0fd.
+
+Il gate VERO è alla fine del percorso (0x193e290..0x193e310):
+
+    0x193e278  mov rcx, [rip+0x5ca0dc9]      ; il singleton di sistema (global 0x75BF049)
+    0x193e290  mov edx, [rip+0x84df832]      ; arg con clamp
+    0x193e2b0  mov r10, [rcx]                ; = la VTABLE dell'oggetto
+    0x193e2d4  call [r10+0x428]              ; SLOT 133 (this = il singleton)
+    0x193e2e4  test edi, edi
+    0x193e2e6  js 0x193e2fc                  ; HRESULT NEGATIVO → 0x193e2fc
+    0x193e2e8  mov al, 1                     ; successo → TRUE
+    ...
+    0x193e2fc  test cl(word[obj+0x10]), 4
+    0x193e303  je 0x193e310                  ; bit2 clear → 0x193e310: xor eax → FALSE
+    0x193e310  xor eax, eax                  ; → NULL → 0xcc2840 → crash
+
+Quindi: un metodo VIRTUALE (slot 133, offset 0x428) sul singleton di sistema
+salvato nel global 0x75BF049 (con argomenti edx=clamped, r8=&locale, r9=r14d
+da 0x1f75ba0(0x28, r15d), [rsp+0x20]=r12=0, [rsp+0x28]=&static 0x75BF049-
+adiacente) torna NEGATIVO per la view 1x1 e la view viene respinta.
+
+Il chiamante 0x193e13d chiama anche 0xabfad0 (la famiglia del footprint
+helper) — il validatore usa la stessa famiglia di query.
+
+Prossimo passo: trace one-shot su 0x193e2d4 (rcx = il singleton, [rcx] =
+vtable: capire QUALE oggetto è — il device? il descriptor system?) e su
+0x193e2db (eax = l'HRESULT del fallimento). Se il singleton è il NOSTRO
+device d3d12_xs → implementare/agganciare slot 133; se è un oggetto reale
+d3d12 passthrough → vedere perché il metodo rifiuta i parametri della view
+1x1 (r12=0, r14=lookup).
+
+
+### SLOT 108 = GetResourceAllocationInfo1: il muro 0xcc2840 è CADUTO (boot181-182)
+
+Risolta la contraddizione del vecchio "slot 108 = zero calls": era un
+OFF-BY-3 — chi testò sostituì slots[108] (vtable 111) invece di slots[105]
+(la DeviceFunctionTable ha QI/AddRef/Release come campi separati, quindi
+slots[N] = vtable slot N+3). Il vero slot 108 è slots[105], era `d_ext`.
+
+Il trace 0xabfe07 (il SECONDO call-site del footprint helper, quello che il
+nostro percorso usa davvero) ha mostrato che l'oggetto dietro il global
+0x75DF030 È il nostro device (vtable nel runner, metodo = d_ext). La
+chiamata: (sret=rcx, this=rdx, mask=r8=1, count=r9=1, desc@stack,
+extra_out@stack) = `ID3D12Device4::GetResourceAllocationInfo1` — il helper
+0xabfae0 esige {align==0x1000 a [out+8], size<4GiB a [out+4]} e passa
+extra_out+0x28 al converter 0x2474690.
+
+FIX: `get_resource_allocation_info1` in d3d12_xs.rs — stessa traduzione desc
+di slot 25 (flags &= 0x7f, layout>3 → UNKNOWN), delega a pc_slot(25), align
+forzato a 0x1000, INFO1 {Offset=0, Alignment=0x1000, SizeInBytes=size} e
+zero dei 0x30 byte dell'extra out. Agganciato a slots[105].
+
+Risultato boot182:
+- slot 108 chiamato (2 query), log "GetResourceAllocationInfo1 (slot 108)"
+- ZERO title assert (i -42/-51 sono spariti)
+- le DS reads restano sane (submits 43/7/2/475/3677, done 1..4096)
+- 0xcc2840/0xcc2936/0x2219650/0xabfe1b NON compaiono più: il NULL-chain è morto
+
+### MURO 0x110000000d RISOLTO (boot183-184): era una tabella troppo corta, NON un puntatore
+
+CORREZIONE dell'ipotesi sotto (smentita dall'analisi boot184): 0x110000000d NON
+è un indirizzo console. Il fatal-dump dello stack converte in RVA gli entry
+in-image (.text), quindi i valori piccoli nello stack SONO return address:
+catena reale 0x188501 ← 0x4b95b ← 0x4ed46ba ← 0x4e8a384 ← 0x2484284.
+
+- Call site (disasm): 0x1884fb `mov rax,[rcx]; call [rax+0x48]` — vtable FULL
+  slot 9 dell'oggetto in rcx.
+- L'oggetto è un WRAPPER COMMAND ALLOCATOR nostro: la sua
+  COMMAND_ALLOCATOR_FUNCTION_TABLE nel runner ha 9 sole entry (QI/AddRef/
+  Release + slot 3-8); l'entry 9 legge il .rdata ADIACENTE nel runner
+  (identificato cercando il qword 0x110000000d nel binario del runner: unico
+  hit a +0x48 da una tabella le cui altre entry sono funzioni runner). Quel
+  qword = coppia di PRIMI impacchettata (17,13) di un static successivo
+  (tabella dei primi 3,5,7,11,13,17...): puro testo adiacente, non un
+  puntatore. Il titolo saltava lì → 0x110000000d.
+- La tabella console (d3d12_x.h) del CommandAllocator = Pageable + Reset
+  (slot 8) + **SetAllocatorCallbackX (slot 9, console-only)**: (pAllocator,
+  pCallback, Context). Il titolo la chiama con callback=base+0x555df10 e
+  context=oggetto heap.
+
+FIX: slot 9 aggiunto a COMMAND_ALLOCATOR_FUNCTION_TABLE —
+allocator_set_allocator_callback_x registra callback+context nei campi del
+wrapper (il PC allocator gestisce da sé la memoria, la callback non serve
+invocarla per ora). Implementato anche GetDevice (full slot 7, prima stub):
+delega al PC slot 7 e ritorna il wrapper console del device (nuovo global
+CONSOLE_DEVICE, popolato in D3D12XboxCreateDevice). Boot185: slot 9 chiamato
+(1 hit), il muro è morto.
+
+### MURO TLS (boot185): i thread creati dal titolo non avevano il TLS del nostro immagine
+
+Dopo il fix slot 9, il title crea THREAD PROPRI (render/frame scheduler, entry
+0x2215eca): il TLS statico del nostro immagine mappata a mano non viene
+inizializzato da Windows sui thread che non passa il loader → il per-thread
+object a TLS+0x12a8 è NULL → `mov byte [rcx+0x121a4], bpl` con rcx=0 a
+0x2484140.
+
+FIX: wrapper `w_CreateThread` (import CreateThread @ IAT 0x67934a0) con thunk
+che esegue i TLS callback del titolo con reason 2 (DLL_THREAD_ATTACH) sul
+nuovo thread PRIMA del start routine, poi chiama il vero start e libera il
+pack. Boot186: 21 thread wrapped, il crash 0x2484140 sul thread render è
+sparito dal percorso principale.
+
+### MURO ATTUALE (boot186-189): componente interno del device letto col layout console
+
+Due fatals rimasti, stessa area frame-scheduler (0x2483f40/0xce03d0/0x2215eca):
+
+1. D3D12Core.dll+0x2346e7: il titolo chiama `[vtable+0x118]` (slot 35) con
+   (this, edx=1, r8=&tabella, r9=global, [rsp+20]=0); il metodo PC
+   (0x2346e0: scrive {vtable_static, [this+8]} in un out-struct di 16 byte e
+   ritorna rdx) tratta rdx=1 come PUNTATORE → AV. L'oggetto chiamato è
+   **PC_DEVICE + 0x2050** (verificato: rcx = device_ptr+0x2050 in boot186 e
+   boot189): il titolo deriva il componente interno del device SOMMANDO
+   0x2050 al device pointer — layout console, il PC device a +0x2050 contiene
+   altro (vtable D3D12Core valida per coincidenza di layout, niente RTTI).
+2. TLS+0x12a8 = NULL su un thread title (il per-thread component non è stato
+   ancora scritto lì): stessa famiglia 0x2484140.
+
+Lettura: su console, il runtime D3D12X salva in TLS+0x12a8 il componente
+interno del device (device+0x2050, layout console) al momento della creazione,
+e i thread lo leggono per scrivere byte di stato a component+0x121a4 e chiamare
+slot 35. Su PC il nostro device wrapper NON è il layout console: serve o
+replicare il layout console del device (component a +0x2050 con la sua
+function table) o intercettare la scrittura/lettura di TLS+0x12a8.
+
+Prossimo passo: trace one-shot sul sito che SCRIVE TLS+0x12a8 (chi lo popola
+con device+0x2050: capire se è inline console-runtime nel titolo o una nostra
+delega che ritorna un puntatore interno non wrapped), e dump del qword
+[device+0x2050] su console-layout vs PC. Se il writer è inline, la soluzione è
+un campo sintetico nel Device struct console alla dimensione giusta
+(zero-fill ≥0x2100 con sub-object vtable a +0x2050).
