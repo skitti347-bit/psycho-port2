@@ -276,3 +276,30 @@ but which inner call fails is still open.
 Next: log 0x2478440's return value + the last non-zero/negative HRESULT it saw
 (add a couple of VEH fields or a trace bp at 0x24787bb `mov eax,esi`), instead of
 guessing from the disasm.
+
+## ROOT CAUSE FOUND (boot139) — CreateCommandSignature #3, indirect arg type 105
+
+Trace bps on the failure checks (0x247955f/0x247959b/0x24795d7) + the failure
+entry 0x24787a7 + the success `mov sil,1` (0x247967a) show: the first two
+`js 0x24787a7` are NOT taken, the THIRD one (0x24795d7) jumps to 0x24787a7
+(failure), and 0x247967a is never reached.
+
+The three checks follow three identical calls `call [rax+0x148]` on the DEVICE
+(rcx = [0x8759d00]) at 0x247954e / 0x247958a / 0x24795c6, each with a different
+D3D12_COMMAND_SIGNATURE_DESC. HLE log (boot139), [rax+0x148] = table entry 38 =
+create_command_signature (forwards to PC slot 41):
+
+  1. hr=0x0          byte_stride=16 num_arg_descs=1 type0=0    (DRAW)
+  2. hr=0x0          byte_stride=20 num_arg_descs=1 type0=1    (DRAW_INDEXED)
+  3. hr=0x80070057   byte_stride=12 num_arg_descs=1 type0=105  <-- E_INVALIDARG
+
+So the wall is a CONSOLE-ONLY indirect argument type 105 (0x69): the title
+writes it deliberately (0x24794da `mov qword [r9],0x69`, r9 -> the arg desc),
+and the PC D3D12 rejects it with E_INVALIDARG, which makes 0x2478440 return
+FALSE, which trips the assert at 0x19f4f58. Nothing to do with fonts/config:
+the whole RPF/config chain runs fine earlier.
+
+Next: decide the fix for type 105 — (a) map it to a PC-valid type if it has a
+PC equivalent (mesh/ray dispatch?), or (b) have the HLE synthesise a console
+signature wrapper instead of forwarding to the host, and handle it in
+ExecuteIndirect. Then re-run and see the next wall.
