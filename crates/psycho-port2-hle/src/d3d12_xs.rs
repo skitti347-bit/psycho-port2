@@ -300,6 +300,7 @@ unsafe extern "system" fn d_ext(_a: *mut c_void) -> i64 {
     0
 }
 
+
 // --- Delegation: console function-table entries -> PC vtable slots ----------
 // Slots 7-43 (GetNodeCount..GetAdapterLuid) align 1:1 with the PC vtable; only
 // the console-specific *X functions (slot 44+) need translation.

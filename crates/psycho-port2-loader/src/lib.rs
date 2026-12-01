@@ -1266,6 +1266,17 @@ pub fn run(image_bytes: &[u8], dll_dir: &std::path::Path) -> Result<()> {
             "probe: 0x910000000 before entry point"
         );
     }
+    // TEMP HACK 3: console assert on a resource size/alignment pair
+    // (function 0xabfae0 checks [out+8] == 0x1000 and [out+4] == 0 after
+    // querying device slot 108). PC D3D12 reports a much larger alignment for
+    // MSAA resources, so the title's assert fires even though the footprint is
+    // valid. NOP the int3 so the boot can continue; revisit when the resource
+    // actually has to be created.
+    unsafe {
+        let p = (base as *mut u8).add(0xabfe1b);
+        tracing::info!(byte = format!("{:02x}", *p), "patching assert 0xabfe1b");
+        *p = 0x90;
+    }
     // Trace boot-progress breakpoints (logged by the VEH; see TRACE_RVAS).
     unsafe { install_trace_breakpoints(base as usize, image.size_of_image as usize); }
 

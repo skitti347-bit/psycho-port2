@@ -466,3 +466,39 @@ UNKNOWN when it is above 3 (like it already did for the flags word):
 
 Next: identify the assert at 0xabfe1b (function bounds + the failing predicate)
 and keep translating the console-only fields the PC runtime rejects.
+
+
+## PERCENTAGES CORRECTED DOWN (honest accounting) + THE NEW WALL
+
+The bars were optimistic. What actually holds, checked against a boot161-163 log:
+
+  - M0 Native Loader 100% / M1 Memory Loader 100%: verifiable, no exceptions.
+  - M2 Layer D3D12 was 85%, corrected to 70%: the title does create queues,
+    allocators (440 CreateCommandAllocator), command lists (585 wrapped) and
+    queries real footprints (31 GetResourceAllocationInfo), but 673 calls land
+    on generic stubs (device slots 70, 86, 104-110) and 10 on the generic
+    GraphicsCommandList stub, and nothing has ever been submitted/presented.
+  - M2.5 Layer Other was 50%, corrected to 35%: the DirectStorage queue is a
+    pure no-op — the title now calls its methods 4209 times and every single
+    call returns S_OK without touching a byte of the requested data. The
+    streaming path only "works" in the sense that it no longer blocks.
+  - Full Playable was 23%, corrected to 12%: the window opens and init runs,
+    but no frame has ever been produced for present. Calling that a fifth of
+    "playable" was flattery.
+
+Wall after the layout fix: the assert at 0xabfe1b (function 0xabfae0, a texture
+footprint helper that checks `[out+8] == 0x1000` and `[out+4] == 0`) is now
+NOPped, the boot moves past it, and the title dies a bit later on its own
+"cannot happen" marker: int3 at rva 0x2219650, immediately after
+`call qword ptr [rax+0x30]` in a 0x42-byte thunk — i.e. the title entered an
+error path and called a virtual method that is expected NOT to return, while
+our stub returned normally.
+
+Root cause of that error path is the footprint itself: PC D3D12 answers the
+query with align=4194304 (4 MiB, the MSAA granularity) where the console helper
+insists on 0x1000, so the title takes its "unsupported" branch. NOTE: the
+`call [rax+0x360]` in that helper is NOT our device table — replacing device
+slot 108 with a logging stub produced ZERO calls, so the callee is a title-side
+object vtable. Next step: trace that call site (0xabfda9 / 0xabfe07) to identify
+the object and decide whether to clamp the reported alignment to the console's
+0x1000 or translate the query.
