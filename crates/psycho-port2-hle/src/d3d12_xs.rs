@@ -367,6 +367,15 @@ unsafe extern "system" fn get_resource_allocation_info(
     unsafe { f(pc, ret_ptr, visible_mask, num_descs, pc_desc) };
     let size = unsafe { *(ret_ptr as *const u64) };
     let align = unsafe { *((ret_ptr as *const u8).add(8) as *const u64) };
+    // The console helper that consumes this struct (function 0xabfae0) insists
+    // on Alignment == 0x1000 and treats anything else as unsupported, while the
+    // PC runtime reports the MSAA granularity (4 MiB). Report the console page
+    // alignment instead: the title only uses it for its own placement math, and
+    // the resources are created by us, not by the title's allocator.
+    let console_align = 0x1000u64;
+    if !ret_ptr.is_null() {
+        unsafe { *((ret_ptr as *mut u8).add(8) as *mut u64) = console_align };
+    }
     // When D3D12 refuses the desc it writes SIZE_MAX; dump the fields the PC
     // runtime validates so the console-specific one can be translated.
     let (dim, width, height, depth, mips, fmt, samp, layout, flags) = unsafe {
@@ -384,10 +393,12 @@ unsafe extern "system" fn get_resource_allocation_info(
         )
     };
     tracing::warn!(
+        ret_ptr = format!("{:#x}", ret_ptr as usize),
         visible_mask,
         num_descs,
         size,
-        align,
+        pc_align = align,
+        align = console_align,
         dim,
         width,
         height,

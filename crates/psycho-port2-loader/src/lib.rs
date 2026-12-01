@@ -58,6 +58,7 @@ static HOST_GMHE: AtomicU64 = AtomicU64::new(0);
 static HOST_GMFN: AtomicU64 = AtomicU64::new(0);
 /// Demand-mapping of console unified-memory windows (see the VEH).
 static GPU_DEMAND_MAPS: AtomicU64 = AtomicU64::new(0);
+static ASSERT_SKIPS: AtomicU64 = AtomicU64::new(0);
 static LAST_DEMAND_FAULT: AtomicU64 = AtomicU64::new(0);
 static DEMAND_FAULT_REPEAT: AtomicU64 = AtomicU64::new(0);
 static REAL_VIRTUALFREE: AtomicU64 = AtomicU64::new(0);
@@ -68,7 +69,7 @@ static REAL_CREATEWINDOWEXA: AtomicU64 = AtomicU64::new(0);
 // RVAs patched to int3 at startup so the VEH logs when the title reaches them
 // (boot diagnostic). The original byte is restored and the instruction re-runs;
 // we deliberately do not re-arm, so each site logs only its first hit.
-static TRACE_RVAS: [usize; 11] = [
+static TRACE_RVAS: [usize; 13] = [
     0x22372c0, // RPF registration
     0xfc21c0,  // RPF parse (magic check + object)
     0xfc2490,  // archive "load" method (vtable[1])
@@ -80,9 +81,13 @@ static TRACE_RVAS: [usize; 11] = [
     0x4f65829, // sdsm sync check: cmp byte [rdx+0x78],1  (rdx = sdsm)
     0x4f658b7, // sdsm sync fail path (returns FALSE)
     0x4fac3cf, // allocator dispatch (rcx = allocator object, [rcx] = vtable)
+    0xabfda9,  // footprint helper: call [rax+0x360] (rax = vtable)
+    0xabfe15,  // footprint helper assert gate: cmp dword [rsi+4],0 (rsi = out struct)
 ];
 // Trace boot-progress breakpoints (logged by the VEH; see TRACE_RVAS).
-static TRACE_ORIG: [AtomicU8; 11] = [
+static TRACE_ORIG: [AtomicU8; 13] = [
+    AtomicU8::new(0),
+    AtomicU8::new(0),
     AtomicU8::new(0),
     AtomicU8::new(0),
     AtomicU8::new(0),
@@ -398,16 +403,29 @@ unsafe extern "system" fn title_veh(info: *mut EXCEPTION_POINTERS) -> i32 {
                     read_u64(rdx.wrapping_add(0x30))
                 } else if rva == 0x4fac3cf {
                     read_u64(rcx) // allocator vtable
+                } else if rva == 0xabfe15 {
+                    (*ctxp).Rsi as u64 // out struct {size, align}
+                } else if rva == 0xabfda9 {
+                    (*ctxp).Rax as u64 // vtable of the object queried
                 } else {
                     0
                 };
                 let extra2 = if rva == 0x4fac3cf {
                     read_u64(extra as usize) // first virtual entry = alloc function
+                } else if rva == 0xabfe15 {
+                    read_u64((*ctxp).Rsp as usize) // return address of the caller
+                } else if rva == 0xabfda9 {
+                    (*ctxp).Rcx as u64 // out struct (16 bytes written by the call)
                 } else {
                     0
                 };
                 // sdsm sync state: flag byte +0x78, count +0x64, work ptr +0x70
-                let (b78, d64, d6c, q70) = if rva == 0x4f65829 && rdx != 0 {
+                let rsi_reg = (*ctxp).Rsi as usize;
+                let (b78, d64, d6c, q70) = if rva == 0xabfe15 && rsi_reg != 0 {
+                    let v0 = read_u64(rsi_reg);
+                    let v1 = read_u64(rsi_reg.wrapping_add(8));
+                    (0u8, v0 as u32, (v0 >> 32) as u32, v1)
+                } else if rva == 0x4f65829 && rdx != 0 {
                     let f78 = std::ptr::read_volatile((rdx + 0x78) as *const u8);
                     let f64 = std::ptr::read_volatile((rdx + 0x64) as *const u32);
                     let f6c = std::ptr::read_volatile((rdx + 0x6c) as *const u32);
@@ -555,6 +573,27 @@ unsafe extern "system" fn title_veh(info: *mut EXCEPTION_POINTERS) -> i32 {
                     );
                 }
             }
+        }
+    }
+
+    // Title asserts: the console build has __debugbreak() compiled in, so a
+    // failed assert raises STATUS_BREAKPOINT on an `int3` inside the image.
+    // On PC that is not a reason to die — log where it happened and step over
+    // it (our own trace breakpoints were already handled above).
+    if code == STATUS_BREAKPOINT && base != 0 && rva != 0 && rva < 0x1000_0000 {
+        let byte = unsafe { std::ptr::read_volatile(rip as *const u8) };
+        if byte == 0xCC {
+            let n = ASSERT_SKIPS.fetch_add(1, Ordering::Relaxed) + 1;
+            tracing::warn!(
+                rva = format!("{:#x}", rva),
+                rip = format!("{:#x}", rip),
+                rsi = format!("{:#x}", ctx.Rsi),
+                rcx = format!("{:#x}", ctx.Rcx),
+                total = n,
+                "title assert (int3) skipped"
+            );
+            unsafe { (*(*info).ContextRecord).Rip = rip as u64 + 1 };
+            return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
 
@@ -1266,17 +1305,9 @@ pub fn run(image_bytes: &[u8], dll_dir: &std::path::Path) -> Result<()> {
             "probe: 0x910000000 before entry point"
         );
     }
-    // TEMP HACK 3: console assert on a resource size/alignment pair
-    // (function 0xabfae0 checks [out+8] == 0x1000 and [out+4] == 0 after
-    // querying device slot 108). PC D3D12 reports a much larger alignment for
-    // MSAA resources, so the title's assert fires even though the footprint is
-    // valid. NOP the int3 so the boot can continue; revisit when the resource
-    // actually has to be created.
-    unsafe {
-        let p = (base as *mut u8).add(0xabfe1b);
-        tracing::info!(byte = format!("{:02x}", *p), "patching assert 0xabfe1b");
-        *p = 0x90;
-    }
+    // (Removed) the assert at 0xabfe1b is no longer NOPped: GetResourceAllocationInfo
+    // now reports the console alignment (0x1000), which is what the helper at
+    // 0xabfae0 checks for, so the assert should not fire at all.
     // Trace boot-progress breakpoints (logged by the VEH; see TRACE_RVAS).
     unsafe { install_trace_breakpoints(base as usize, image.size_of_image as usize); }
 

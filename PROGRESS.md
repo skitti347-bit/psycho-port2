@@ -502,3 +502,34 @@ slot 108 with a logging stub produced ZERO calls, so the callee is a title-side
 object vtable. Next step: trace that call site (0xabfda9 / 0xabfe07) to identify
 the object and decide whether to clamp the reported alignment to the console's
 0x1000 or translate the query.
+
+
+## ASSERT-SKIPPING SHIM + WALL MOVE (boot166-171)
+
+The title's asserts are `__debugbreak()` (int3) compiled into the console build.
+Dying on them is unnecessary on PC, so the VEH now treats STATUS_BREAKPOINT on an
+int3 *inside the image* (and not one of our trace sites) as a warning: it logs
+the rva and steps over the instruction. Boot171 skipped five:
+
+    0xabfe1b  (footprint helper: high dword of the size != 0)
+    0x2219650 (0x42-byte thunk, int3 right after `call [rax+0x30]`)
+    0xabfe1b  (again, second resource)
+    0x2219650 (again)
+    0xcc2936  (rsi=0, rcx=0 — an object was NULL)
+
+and then hit a real fault: 0xc0000005 at rva 0xcc2861 with rcx=0, rsi=0 — a NULL
+dereference in the same function that raised the 0xcc2936 assert, i.e. the title
+noticed a missing object and then used it anyway.
+
+Resolved on the way: GetResourceAllocationInfo now reports the console page
+alignment (0x1000) instead of the PC MSAA granularity, and its log carries
+ret_ptr/pc_align so the struct the title reads can be followed. The console
+texture layout (0x105) is already translated to UNKNOWN, which removed every
+SIZE_MAX footprint.
+
+Open question for the next session: the helper at 0xabfae0 copies the footprint
+from rbx, not from the struct our slot-25 delegate filled, and it calls
+`[rax+0x360]` (slot 108) on an object that is NOT our device table (a slot-108
+logging stub recorded zero calls). That call leaves the destination untouched,
+so the title reads junk with a non-zero high dword and asserts. Next step: catch
+the caller chain of the 0xcc2861 NULL dereference and identify that object.
