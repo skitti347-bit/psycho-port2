@@ -258,15 +258,21 @@ CreateWindowExA (HWND 0x3500fa), D3D12XboxCreateDevice (S_OK, device
 0x1e63a34d5b0). So the earlier "RegisterClassExA fails / hInstance=0" and
 "D3D12XboxCreateDevice fails" hypotheses were BOTH wrong.
 
-The real failure is the LAST call in 0x2478440:
-  0x2478766 mov rcx,[0x8759d00]   ; the display/device object
-  0x247878a call [rax+0x40]       ; vtable/function-table entry +0x40
-  0x2478796 test esi,esi; jns ok  ; esi = HRESULT
-  0x24787a7 xor esi,esi           ; <0 -> returns FALSE -> assert
-The same object already answered three earlier calls `[rax+0xd0]` with
-r9d=1,2,3 (so the object is alive); only `[rax+0x40]` returns a negative
-HRESULT. If the object is the console device, +0x40 is DeviceFunctionTable
-entry 5 (after query_interface/add_ref/release), i.e. an HLE stub.
+The window/device init in 0x2478440 then continues:
+  0x2478766 mov rcx,[0x8759d00] ; == device_ptr (VEH dump: same value)
+  0x247870d/731/758 call [rax+0xd0]  x3, r9d=1,2,3   (object alive)
+  0x247878a call [rax+0x40]     ; DeviceFunctionTable entry 5
+  0x2478796 test esi,esi; jns success-path (0x24787d1)
+  0x24787a7 xor esi,esi -> return FALSE -> assert
+The device HLE table (d3d12_xs.rs) puts create_command_queue at entry 5.
+BUT the HLE log shows the title keeps going after this point:
+CreateCommittedResource hr=0, CreateCommandAllocator hr=0, wrap_command_list x4,
+heap_get_cpu_handle ok=false, then stubs slot=70. So [rax+0x40] did NOT abort
+the init — the failing check is LATER (0x2478440 is long: after the 0x24787d1
+success path it calls [rax+0x180] (entry 45) with its own `int3` at 0x2478826,
+and more). Bottom line: the assert fires because 0x2478440 finally returns 0,
+but which inner call fails is still open.
 
-Next: dump [0x8759d00], its vtable, and [vtable+0x40] in the VEH to identify
-the exact method; if it is an HLE stub, implement it (or make it return S_OK).
+Next: log 0x2478440's return value + the last non-zero/negative HRESULT it saw
+(add a couple of VEH fields or a trace bp at 0x24787bb `mov eax,esi`), instead of
+guessing from the disasm.
