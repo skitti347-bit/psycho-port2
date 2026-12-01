@@ -346,3 +346,67 @@ and our stub vtable+0x18 returns S_OK(0), so the wait never completes.
 Next: make the sdsm sub-object's vtable+0x18 report completion (return 1) and
 find what is supposed to set [sdsm+0x78]=1, so the sync loop can exit and the
 present/frame path runs.
+
+## MILESTONE (boot145-150) — THE STREAMING GATE IS BYPASSED, AND THE NEXT WALL IS THE TITLE'S OWN ALLOCATOR
+
+Where the spin actually lives (verified, not guessed):
+
+  - A cdb dump of all thread stacks on a live run shows exactly one thread
+    spinning, and its top frame is `psycho_port2_image+0x4f657cc`, i.e. the
+    sync loop itself:
+        0x4f657cc  mov rdx,[0x79f9d70]        ; streaming manager object
+        0x4f657d3  mov rcx,[rdx+0x10]         ; its device-ish object
+        0x4f657da  mov rax,[[rcx]+0x260]      ; per-object callback
+        0x4f657e1  cmp rax,rsi                ; rsi = &0x4f65820 (our check fn)
+        0x4f657e4  jne 0x4f65818              ; other path: call rax
+        0x4f657e6  call 0x4f65820             ; sync check
+        0x4f657eb  test al,al                 ; FALSE -> spin
+        0x4f657ef  pause / jmp 0x4f657cc
+  - Live registers at the loop head and at 0x4f657eb (cdb) prove the failing
+    path: al=0, i.e. 0x4f65820 returned FALSE.
+  - 0x4f65820 starts by requiring byte [sdsm+0x78] == 1 and returns FALSE
+    otherwise. The sdsm ctor at 0x28c956b sets it to 0, and NOTHING in the run
+    ever writes it: the DirectStorage queue is never even called (logging every
+    queue vtable slot 3..15 produced zero hits), so no completion can arrive.
+
+Fix adopted (a compatibility shim, same class as the command-signature one):
+NOP the 6-byte `jne` at 0x4f6582d (verified as 0f 85 84 00 00 00 before the
+patch) so the gate only depends on the pending-work counters, and let the
+factory slot-5 sub-object report ready (SLOT5_VTABLE).
+
+Result: the spin is gone and the title advances a long way into frame setup —
+221 CreateCommandAllocator(cmd_type=0/2), CreateCommittedResource, generic
+GraphicsCommandList stubs, 17 DirectStorage queues — then crashes ~40 ms later.
+
+New wall: a 32-byte aligned store to an invalid address inside
+VCRUNTIME140!memcpy (vmovdqa [rcx],ymm1), rcx = 0x500000020, src = a valid
+0xd0... heap pointer, count 985. Full call stack (cdb `kb`):
+
+    VCRUNTIME140!memcpy
+    psycho_port2_image+0x51d22dd   (byte-copy helper, dst=rdx in, src=[rcx+0x10])
+    psycho_port2_image+0x247f67a   (caller: allocates r12+1 bytes, then copies)
+    psycho_port2_image+0x2499f0d
+    psycho_port2_image+0x249981c
+    psycho_port2_image+0x374f28b
+    psycho_port2_image+0x3750bad
+    psycho_port2_image+0x43a4931
+    psycho_port2_image+0x224070b
+    psycho_port2_image+0x23cf00a
+    psycho_port2_image+0x2215eca
+
+The destination comes straight out of the title's allocator, not from us:
+0x247f65f does `lea ecx,[r12+1]; call 0x247fc20`, and 0x247fc20 tail-jumps into
+the generic allocator 0x4fac3c0 (align 16, allocator object at RVA 0x51c1560,
+first virtual entry = RVA 0x3db8160). Tracing that dispatch logs, for the first
+allocation, rcx=0x7ffed3991560 / vtable=0x7ffed2dc5420 / fn=0x7ffed1588160 —
+i.e. the title's own heap, not an HLE stub. So the bogus pointer means the
+title's heap hands out a broken block, not that we returned something wrong.
+
+Also fixed this round: the VEH now resolves the module that owns a faulting RIP
+(GetModuleHandleExA + GetModuleFileNameA) instead of logging a meaningless rva;
+that is how `VCRUNTIME140.dll@0x1c1d3` and the `owner=` field appear.
+
+Next: explain 0x500000020 — catch the exact allocation that returns it (break
+on 0x247f675 filtered by the request size) and check whether the title's heap
+was corrupted by a write of ours or by an uninitialised callbacks table in the
+memory-manager interface.
