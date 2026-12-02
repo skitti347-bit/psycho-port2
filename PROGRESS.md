@@ -834,31 +834,41 @@ nuovo thread PRIMA del start routine, poi chiama il vero start e libera il
 pack. Boot186: 21 thread wrapped, il crash 0x2484140 sul thread render è
 sparito dal percorso principale.
 
-### MURO ATTUALE (boot186-189): componente interno del device letto col layout console
+### MURO ATTUALE (boot199): nodo hash del frame-scheduler con campo +0x40 NULL
 
-Due fatals rimasti, stessa area frame-scheduler (0x2483f40/0xce03d0/0x2215eca):
+La catena "componente interno device" è MORTA con una scoperta importante:
+**rcx nel crash D3D12Core NON era un offset console del device** — era l'oggetto
+allocato SUBITO DOPO il nostro Box::leak del wrapper (gap costante 0x38,
+l'offset seguiva la dimensione del nostro struct in 3 boot: 0x2050 → 0x13090 →
+0x240D0, diff costante 0x11040). Cioè: un OGGETTO PC RAW restituito da un
+nostro metodo device.
 
-1. D3D12Core.dll+0x2346e7: il titolo chiama `[vtable+0x118]` (slot 35) con
-   (this, edx=1, r8=&tabella, r9=global, [rsp+20]=0); il metodo PC
-   (0x2346e0: scrive {vtable_static, [this+8]} in un out-struct di 16 byte e
-   ritorna rdx) tratta rdx=1 come PUNTATORE → AV. L'oggetto chiamato è
-   **PC_DEVICE + 0x2050** (verificato: rcx = device_ptr+0x2050 in boot186 e
-   boot189): il titolo deriva il componente interno del device SOMMANDO
-   0x2050 al device pointer — layout console, il PC device a +0x2050 contiene
-   altro (vtable D3D12Core valida per coincidenza di layout, niente RTTI).
-2. TLS+0x12a8 = NULL su un thread title (il per-thread component non è stato
-   ancora scritto lì): stessa famiglia 0x2484140.
+FIX (boot199): 7 metodi restituivano PC raw — create_command_queue,
+create_fence, create_command_queue_x, create_graphics_pipeline_state,
+create_compute_pipeline_state, create_command_list, create_root_signature —
+ora tutti wrappati in un GENERIC console object (96 stub loggati + QI/AddRef/
+Release, PC stashed a +0x100, wrap_out()). 26 oggetti wrappati, 5 stub
+chiamati (slot 18, 35, 16, 32, 16 — i log dicono quali delegare prossimi),
+il crash D3D12Core è morto.
 
-Lettura: su console, il runtime D3D12X salva in TLS+0x12a8 il componente
-interno del device (device+0x2050, layout console) al momento della creazione,
-e i thread lo leggono per scrivere byte di stato a component+0x121a4 e chiamare
-slot 35. Su PC il nostro device wrapper NON è il layout console: serve o
-replicare il layout console del device (component a +0x2050 con la sua
-function table) o intercettare la scrittura/lettura di TLS+0x12a8.
+Inoltre: l'init TLS è chiarito — l'OS assegna TLS index 2 all'immagine
+(thunk corretti), il blocco per-thread esiste, e ora D3D12XboxCreateDevice +
+component_stub scrivono il componente in TLS+0x12a8 (semantica thread-attach
+del console runtime). Altri fix sin qui: allocator slot 9 SetAllocatorCallbackX
++ GetDevice (slot 7), w_CreateThread con TLS thread-attach, componente console
+embeddati nel Device struct (+0x2050, +0x13090).
 
-Prossimo passo: trace one-shot sul sito che SCRIVE TLS+0x12a8 (chi lo popola
-con device+0x2050: capire se è inline console-runtime nel titolo o una nostra
-delega che ritorna un puntatore interno non wrapped), e dump del qword
-[device+0x2050] su console-layout vs PC. Se il writer è inline, la soluzione è
-un campo sintetico nel Device struct console alla dimensione giusta
-(zero-fill ≥0x2100 con sub-object vtable a +0x2050).
+NUOVO fatal (boot199, 5x, in-image): 0x247a098 `mov rax,[rbx]` con rbx=0.
+Contesto: lookup HASH FNV-64 (r10=0x100000001b3 prime, r9=0x60fcf03bfceebeee
+basis mixato, r14=chiave) che cammina una bucket list (r12 = nodo): nodo
+trovato (hash a +0x10/+0x20 match) ma [nodo+0x40] = 0 → `add rbx,rbx; mov
+rax,[rbx]` salta attraverso il valore non inizializzato. Catena: 0x247a098 ←
+0x24799c7 ← 0x2479f21 ← 0x221c29c ← 0x2215eca (thread start). Da capire: chi
+riempie [nodo+0x40] (valore = 2× un puntatore? tag?), o se il nodo dovrebbe
+esistere solo dopo un'init che abbiamo stubbato (i generic stub slot
+18/35/16/32 del wrapped queue sono i primi sospetti: il titolo legge l'HRESULT
+0 e continua con stato mezzo-inizializzato).
+
+Prossimo passo: trace one-shot sugli exit dei generic stub slot 16/18 (cosa
+aspettarsi dal ritorno) e disasm di 0x24799c7/0x2479f21 per risalire a chi
+popola la hash table.
